@@ -3,6 +3,8 @@
 Vision for DeepSeek-V4.1-Flash on 8 Gaudi 2 cards. App developers send screenshots
 and documents with a question, and get an answer over `/v1/chat/completions`.
 
+Inference runs on typhon.lan, SSH in using dkoontz@typhon.lan. No inference server is running on the server so you may start test services as needed. When you deploy changes, put your modified version of wright at ~/inference/wright-vision/ds4.1.
+
 ## Vision (in progress)
 
 Goal: vision for DeepSeek-V4.1-Flash on 8 Gaudi 2 cards. App developers send  
@@ -21,7 +23,9 @@ hidden size 1024, 16 heads, patch 14, BF16.
 `inference/image_processor.py`.
 - Checkpoint mount on the serving host: `/models/deepseek-v41-flash-1017`. The  
 copy used for checks lives on `typhon` at  
-`~/inference/models/DeepSeek-V4.1-Flash-1017` (`ssh dkoontz@typhon.lan`).
+`~/inference/models/DeepSeek-V4.1-Flash-1017` (`ssh dkoontz@typhon.lan`).  
+[The pinned build](../../docs/deepseek-vision-build.md) records the revision,  
+the vision weights, and the pin-check command.
 - Entry point: `/v1/chat/completions` only. Image input is a base64 data URL.  
 PNG, JPEG, WebP, GIF, BMP, and TIFF are in scope.
 
@@ -50,18 +54,18 @@ model. `/v1/models` reports it as `supports_vision`.
 
 ## Stories
 
-- [01-pin-deepseek-vision-setup](<01-pin-deepseek-vision-setup.md>) — As a server operator, I want the DeepSeek vision setup pinned, so that all stories share one build.
-- [02-one-image-one-question](<02-one-image-one-question.md>) — As an app developer, I want to ask about one image, so that I can test my client. Requires: #1
-- [03-clear-errors-for-bad-image-input](<03-clear-errors-for-bad-image-input.md>) — As an app developer, I want bad image input refused with a clear error, so that I can fix my client. Requires: #2
-- [04-several-images-in-one-request](<04-several-images-in-one-request.md>) — As an app developer, I want several images in one request to stay distinct, so that I can compare screenshots. Requires: #2
-- [05-images-stay-in-the-conversation](<05-images-stay-in-the-conversation.md>) — As an app developer, I want earlier images to stay in the conversation, so that I can ask follow-ups. Requires: #2
-- [06-image-tokens-count-in-the-context-limit](<06-image-tokens-count-in-the-context-limit.md>) — As an app developer, I want image tokens counted in the context limit, so that long requests fail like text ones. Requires: #2
-- [07-repeat-an-image-without-repeat-work](<07-repeat-an-image-without-repeat-work.md>) — As an app developer, I want a repeated image to reuse its earlier work, so that repeat calls stay fast. Requires: #2
-- [08-text-only-models-refuse-images](<08-text-only-models-refuse-images.md>) — As an app developer, I want a text-only model to refuse images clearly, so that I get no silent wrong answer. Requires: #2
-- [09-v1-models-reports-vision](<09-v1-models-reports-vision.md>) — As a server operator, I want `/v1/models` to show that this model takes images, so that clients pick it for vision. Requires: #2
-- [10-text-only-speed-holds](<10-text-only-speed-holds.md>) — As a server operator, I want text-only speed to stay where it is, so that my throughput results hold. Requires: #1
-- [11-image-work-in-metrics](<11-image-work-in-metrics.md>) — As a server operator, I want each request's image work in the metrics, so that I can find a slow one. Requires: #2
-- [12-published-image-examples](<12-published-image-examples.md>) — As an app developer, I want published image examples with the answer each one gets, so that I can judge my results. Requires: #2
+- [01-pin-deepseek-vision-setup](01-pin-deepseek-vision-setup.md) — As a server operator, I want the DeepSeek vision setup pinned, so that all stories share one build.
+- [02-one-image-one-question](02-one-image-one-question.md) — As an app developer, I want to ask about one image, so that I can test my client. Requires: #1
+- [03-clear-errors-for-bad-image-input](03-clear-errors-for-bad-image-input.md) — As an app developer, I want bad image input refused with a clear error, so that I can fix my client. Requires: #2
+- [04-several-images-in-one-request](04-several-images-in-one-request.md) — As an app developer, I want several images in one request to stay distinct, so that I can compare screenshots. Requires: #2
+- [05-images-stay-in-the-conversation](05-images-stay-in-the-conversation.md) — As an app developer, I want earlier images to stay in the conversation, so that I can ask follow-ups. Requires: #2
+- [06-image-tokens-count-in-the-context-limit](06-image-tokens-count-in-the-context-limit.md) — As an app developer, I want image tokens counted in the context limit, so that long requests fail like text ones. Requires: #2
+- [07-repeat-an-image-without-repeat-work](07-repeat-an-image-without-repeat-work.md) — As an app developer, I want a repeated image to reuse its earlier work, so that repeat calls stay fast. Requires: #2
+- [08-text-only-models-refuse-images](08-text-only-models-refuse-images.md) — As an app developer, I want a text-only model to refuse images clearly, so that I get no silent wrong answer. Requires: #2
+- [09-v1-models-reports-vision](09-v1-models-reports-vision.md) — As a server operator, I want `/v1/models` to show that this model takes images, so that clients pick it for vision. Requires: #2
+- [10-text-only-speed-holds](10-text-only-speed-holds.md) — As a server operator, I want text-only speed to stay where it is, so that my throughput results hold. Requires: #1
+- [11-image-work-in-metrics](11-image-work-in-metrics.md) — As a server operator, I want each request's image work in the metrics, so that I can find a slow one. Requires: #2
+- [12-published-image-examples](12-published-image-examples.md) — As an app developer, I want published image examples with the answer each one gets, so that I can judge my results. Requires: #2
 
 ## Out of scope
 

@@ -1,0 +1,27 @@
+{
+  "source": "deepseek-ai/DeepSeek-V4.1-Flash-1017@1bae0e1088993b9b82de08f59de5be5a34e42170",
+  "repo_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "revision": "1bae0e1088993b9b82de08f59de5be5a34e42170",
+  "vision_tensor_count": 259,
+  "vision_shard": "model-00001-of-00048.safetensors",
+  "image_token_id": 129264,
+  "vision_config": {
+    "patch_size": 14,
+    "downsample_ratio": 3,
+    "max_image_tokens": 1024,
+    "min_pixels": 295936,
+    "max_wh_ratio": null
+  },
+  "pinned_tower_values": {
+    "model_type": "deepseek_v41_vision",
+    "num_hidden_layers": 32,
+    "hidden_size": 1024,
+    "num_attention_heads": 16,
+    "intermediate_size": 2816,
+    "rope_theta": 10000
+  },
+  "reference_files": [
+    "inference/vision.py",
+    "inference/image_processor.py"
+  ]
+}
