@@ -1,0 +1,69 @@
+# Vision tower backlog
+
+Vision for DeepSeek-V4.1-Flash on 8 Gaudi 2 cards. App developers send screenshots
+and documents with a question, and get an answer over `/v1/chat/completions`.
+
+## Vision (in progress)
+
+Goal: vision for DeepSeek-V4.1-Flash on 8 Gaudi 2 cards. App developers send  
+screenshots and documents with a question, and get an answer over  
+`/v1/chat/completions`. 
+
+### Stack
+
+- Model: DeepSeek-V4.1-Flash, checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017`,  
+revision `1bae0e1088993b9b82de08f59de5be5a34e42170`.
+- The checkpoint holds its own vision tower: 259 `vision.*` tensors, 32 blocks,  
+hidden size 1024, 16 heads, patch 14, BF16.
+- `config.json` sets `max_image_tokens: 1024`, `min_pixels: 544x544`,  
+`downsample_ratio: 3`, and `image_token_id: 129264`. The model has no video path.
+- Reference code inside the checkpoint: `inference/vision.py`,  
+`inference/image_processor.py`.
+- Checkpoint mount on the serving host: `/models/deepseek-v41-flash-1017`. The  
+copy used for checks lives on `typhon` at  
+`~/inference/models/DeepSeek-V4.1-Flash-1017` (`ssh dkoontz@typhon.lan`).
+- Entry point: `/v1/chat/completions` only. Image input is a base64 data URL.  
+PNG, JPEG, WebP, GIF, BMP, and TIFF are in scope.
+
+### Expensive decisions
+
+- First model family: DeepSeek-V4.1-Flash. Its geometry sets the token layout  
+that the other families inherit.
+- Accepted image input: base64 data URLs. Remote URL fetching stays off.
+- Image tokens count against the 131,072 token context limit. An over-long  
+request fails the way an over-long text request fails today.
+- One image's work is reusable across requests, keyed by image content.
+- Layouts that must work: 8 cards, one model, still images only.
+
+### State of the code today
+
+- CPU media preprocessing exists in  
+[`crates/resin-recipe/src/media/`](../../crates/resin-recipe/src/media/). It decodes,  
+resizes, and patchifies for the Qwen, GLM, DeepSeek, Gemma, and Inkling  
+recipes. DeepSeek geometry already matches the checkpoint above.
+- `BatchPlan` carries a `media` slot to the runners. Each Gaudi runner refuses  
+it: `check_plan` in `crates/resin-py/src/gaudi_qwen.rs` returns "this runner  
+has no vision tower; text prompts only".
+- `deploy/models.py` has a `media: bool` per `ModelSpec`, false for every Gaudi  
+model. `/v1/models` reports it as `supports_vision`.
+- The playground UI already sends an `image_url` part.
+
+## Stories
+
+- [01-pin-deepseek-vision-setup](<01-pin-deepseek-vision-setup.md>) — As a server operator, I want the DeepSeek vision setup pinned, so that all stories share one build.
+- [02-one-image-one-question](<02-one-image-one-question.md>) — As an app developer, I want to ask about one image, so that I can test my client. Requires: #1
+- [03-clear-errors-for-bad-image-input](<03-clear-errors-for-bad-image-input.md>) — As an app developer, I want bad image input refused with a clear error, so that I can fix my client. Requires: #2
+- [04-several-images-in-one-request](<04-several-images-in-one-request.md>) — As an app developer, I want several images in one request to stay distinct, so that I can compare screenshots. Requires: #2
+- [05-images-stay-in-the-conversation](<05-images-stay-in-the-conversation.md>) — As an app developer, I want earlier images to stay in the conversation, so that I can ask follow-ups. Requires: #2
+- [06-image-tokens-count-in-the-context-limit](<06-image-tokens-count-in-the-context-limit.md>) — As an app developer, I want image tokens counted in the context limit, so that long requests fail like text ones. Requires: #2
+- [07-repeat-an-image-without-repeat-work](<07-repeat-an-image-without-repeat-work.md>) — As an app developer, I want a repeated image to reuse its earlier work, so that repeat calls stay fast. Requires: #2
+- [08-text-only-models-refuse-images](<08-text-only-models-refuse-images.md>) — As an app developer, I want a text-only model to refuse images clearly, so that I get no silent wrong answer. Requires: #2
+- [09-v1-models-reports-vision](<09-v1-models-reports-vision.md>) — As a server operator, I want `/v1/models` to show that this model takes images, so that clients pick it for vision. Requires: #2
+- [10-text-only-speed-holds](<10-text-only-speed-holds.md>) — As a server operator, I want text-only speed to stay where it is, so that my throughput results hold. Requires: #1
+- [11-image-work-in-metrics](<11-image-work-in-metrics.md>) — As a server operator, I want each request's image work in the metrics, so that I can find a slow one. Requires: #2
+- [12-published-image-examples](<12-published-image-examples.md>) — As an app developer, I want published image examples with the answer each one gets, so that I can judge my results. Requires: #2
+
+## Out of scope
+
+Other model families (GLM-5.3-Flash, Qwen3.8, Mistral-Large-4), video input, the
+playground UI, `/v1/responses`, and `/v1/messages`.
