@@ -132,7 +132,7 @@ def build_graph(device, n_h: int, n_w: int) -> Graph:
         c4 = g.tensor((DIM, npad, HEADS), F32)
         g.node("batch_gemm", [o3, weight(p + "wo4", (HDIM, DIM, HEADS))], [c4], GEMM_NT)
         att = g.tensor((DIM, npad), F32)
-        g.node("rg_vit_hsum_f32", [c4, weight(p + "wo.b", (DIM,))], [att], struct.pack("i", HEADS))
+        g.node("rg_vit_hsum_f32", [c4, weight(p + "wo.b", (DIM,))], [att], struct.pack("ii", HEADS, npad))  # fmt: skip
         x1 = g.tensor((DIM, npad), F32)
         g.node(
             "rg_add_rms_f32",

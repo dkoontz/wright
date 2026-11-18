@@ -13,6 +13,7 @@ It needs all 8 cards and a 475 GiB weight read, so it stays behind `WRIGHT_VISIO
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import math
 import os
@@ -79,19 +80,24 @@ def device():
     opened.destroy()
 
 
+@functools.cache
 def _weights() -> dict[str, np.ndarray]:
-    """The tower's 259 tensors (all in the first shard) as their stored bits."""
+    """The tower's 259 tensors (all in the first shard) plus the merge's three delimiter
+    embeddings (shard 2), as their stored bits."""
     from safetensors import safe_open
 
     w = {}
     names = ("vision.", "aligner.", "image_start", "image_newline", "image_end")
-    with safe_open(
-        str(CKPT / "model-00001-of-00048.safetensors"), framework="pt"
-    ) as handle:
-        for key in handle.keys():
-            if key.startswith(names):
-                t = handle.get_tensor(key)
-                w[key] = t.view(torch.uint16).numpy() if t.dtype == torch.bfloat16 else t.numpy()
+    for shard in ("model-00001-of-00048.safetensors", "model-00002-of-00048.safetensors"):
+        with safe_open(str(CKPT / shard), framework="pt") as handle:
+            for key in handle.keys():
+                if key.startswith(names):
+                    t = handle.get_tensor(key)
+                    w[key] = (
+                        t.view(torch.uint16).numpy()
+                        if t.dtype == torch.bfloat16
+                        else t.numpy()
+                    )
     return w
 
 

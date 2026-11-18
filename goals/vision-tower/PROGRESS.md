@@ -3,6 +3,35 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`; a synthesis entry collapses them when more than two pile up.
 
+## 2026-11-18 — Story #2 attempt 4: tower numerics GOOD; evidence pending (coordinator)
+
+Worker 4 (dispatch ctx_700d55e35f1b) froze at ~73% context. Its report:
+`reports/story02-attempt4.md` (fold into the synthesis below at the next
+pass). Deltas from the synthesis entry below:
+
+- The one-block ~15% error is FOUND AND FIXED. Root cause: rank-2 TPC
+  index spaces on rg_vit_rope3/rg_vit_vqkv. Synapse splits the flattened
+  space across ~74 members; a member chunk ending on a column edge
+  decodes end[0] <= off[0] and its rectangular loop skips it, losing
+  head slots 1..5 at every npad. Fix: rank-1 flat index space (kernel
+  decodes h,t from u) in vit_rope3.c, vit_vqkv.c, vit_hsum.c with glue
+  geometries and vision.py params. RULE: prefer rank-1 kernel geometries
+  (or rank-2 whose chunk overcovers the column); check with coverage
+  probing (`~/cover_probe.py` on typhon).
+- Verified on typhon (fresh caches): node-level all bf16 noise at 8x8;
+  vit_bisect 8x8 6.1e-7..2.3e-3 through 32 blocks, no NaN; 6x9 4.5e-3 at
+  32 blocks; coverage FULL at npad 64..256. The tower is correct.
+- Left undone: the Gaudi test fails on two TEST-ONLY bugs (Device.destroy
+  missing; _Args needs dim=5120); none of the four server evidence items
+  captured; MODIFICATIONS.md/CHANGELOG and the local CI subset pending.
+- Typhon has no running processes; cards idle (768 MiB baseline). One
+  debug kernel (vit_dumpb.c) plus glue edits exist ONLY in typhon's
+  deploy repo; delete at cleanup. Check stray python pid 3931471
+  ownership.
+
+Worker 5 starts from this commit. Its job: Gaudi test fixes, server
+bring-up, four evidence items, cleanup, MODIFICATIONS.md.
+
 ## 2026-11-18 — Story #2 synthesis: compile fixed, one-block 15% error open (synthesis worker)
 
 This entry folds attempts 1 to 3 (raw reports: `reports/story02-attempt{1,2,3}.md`; do not

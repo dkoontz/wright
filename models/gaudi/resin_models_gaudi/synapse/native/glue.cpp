@@ -464,12 +464,12 @@ static GeomFn geom_fnext(const char* n) {
     return nullptr;
 }
 
-// vit_rope3 (q or k, by the base param) and vit_vqkv (v): one head and one token pair per
-// member. The token count comes from input 0 (the qkv GEMM's output).
+// vit_rope3 (q or k, by the base param) and vit_vqkv (v): H * (token count / 2) cells in a rank-1
+// space (a rank-2 space loses cells at member chunk boundaries; see vit_rope3.c). The token count
+// comes from input 0 (the qkv GEMM's output).
 static bool geom_vit_rope3(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
-    is[0] = 16;  // the config's H
-    is[1] = sz(p, true, 0, 1) / 2;
-    *rank = 2; return true;
+    is[0] = 16 * (sz(p, true, 0, 1) / 2);  // 16 = the config's H
+    *rank = 1; return true;
 }
 // vit_zero_g: a token column (input 0 is the token table; the output is the gathered values)
 static bool geom_vit_zero(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
@@ -491,9 +491,10 @@ static bool geom_vit_copy(const HabanaKernelParams* p, uint64_t is[5], uint32_t*
 static bool geom_vit_dump(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
     is[0] = sz(p, false, 0, 0) / 128; is[1] = sz(p, false, 0, 1); *rank = 2; return true;
 }
-// vit_hsum: a 64-row block of one batch-gemm column (the head partials of the output projection)
+// vit_hsum: the (M / 64) * n cells of a batch-gemm column, rank 1 (see vit_rope3.c)
 static bool geom_vit_hsum(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
-    is[0] = sz(p, false, 0, 0) / 64; is[1] = sz(p, false, 0, 1); *rank = 2; return true;
+    is[0] = (sz(p, false, 0, 0) / 64) * sz(p, false, 0, 1);
+    *rank = 1; return true;
 }
 // vit_merge: a 128-row block of a step column (span columns come from the aligner)
 static bool geom_vit_merge(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
