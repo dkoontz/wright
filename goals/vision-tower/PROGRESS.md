@@ -3,6 +3,32 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-19 — Stories 03-13: validation phase starts (coordinator)
+
+Story 02 is confirmed working by the user (the server answered the content of a live input
+image). The rest of the backlog is expected to be validation, not implementation. Rule for
+this phase: proceed story by story; stop and surface to the user the first story that needs
+a change to wright.
+
+Server state on typhon: the vision build is LIVE at `http://127.0.0.1:8083`, alias
+`ds41-vision`, ctx 262144, `--spec-draft-n-max 3`, pid from `serve.pid`, up since the
+attempt-7 verification. It serves other people's traffic. Any story that needs the server
+exclusively (a restart with different flags, or a throughput test) pauses for the user to
+stop the other workloads first.
+
+Workers dispatched:
+- Worker 10 (dispatch ctx_b604a881caa1) maps the code, no cards, no requests: writes
+  `reports/story-validation-map.md` with a per-story verdict of VERIFY-ONLY vs NEEDS-CHANGE,
+  the file/function that would change, and the cheapest live check. Answers up front: how
+  image tokens reach the context limit (06), whether image work is keyed by content and
+  reused (07), which metrics expose vision work (11), which story-13 criteria need an
+  exclusive server vs a code change, and today's error text for bad media (03, 08).
+- Worker 11 (dispatch ctx_335a60a7b67e) verifies 03, 04, 05, 06, 07, 08, 09, 11, 12 against
+  the live server under a strict traffic budget (~25 sequential requests, no benchmarks, no
+  restart). Evidence to `evidence/validation-pass1/`, report to `reports/validation-pass1.md`.
+
+Nothing is committed from either worker until the coordinator reads their reports.
+
 ## 2026-11-18 — Story #2 fix: the draft program binds the media table (coordinator)
 
 Fix: `DeepSeekV41Gaudi._embed_names(s, head)` in
