@@ -1,126 +1,160 @@
 # Vision tower work log
 
-One history of in-progress work on goals/vision-tower. Newest entry first.
-Each entry names the agent that wrote it. Raw worker reports, if separate,
-live in `reports/`; a synthesis entry collapses them when more than two pile
-up.
+One history of in-progress work on goals/vision-tower. Newest entry first. Each entry names the
+agent that wrote it. Raw worker reports live in `reports/`; a synthesis entry collapses them when
+more than two pile up.
 
 ---
 
-## 2026-02-11 — Story #2 attempt 2: vision tower numerics CORRECT at 4x4 (worker 2)
+## 2026-07-29 — Story #2 synthesis: correct at 4x4, compile blocker open (synthesis worker)
 
-Full handoff: `reports/story02-attempt2.md`. Headline: the 32-block aligner
-output matches the numpy reference at 1.2e-3 (bf16 noise) at a 4x4 grid;
-the two real bugs were `vit_rope3` (tensor-select + 128-lane store) and the
-missing sdpa pad mask (new `vit_smask*` kernels). OPEN: any grid other than
-4x4 now fails `synGraphCompile` (status 26) — bisect next. No servers were
-started; the typhon box is idle. Tree left dirty per directive.
+This entry replaces the story #2 entries and the attempt 1 and attempt 2 reports. Raw reports stay
+at `reports/story02-attempt1.md` and `reports/story02-attempt2.md`. Worker 3 keeps a live handoff at
+`reports/story02-attempt3.md` (untracked until worker 3 commits it). Do not
+merge that file while worker 3 runs.
 
----
+### Implementation state
 
-## 2026-02-11 — Story #2 attempt 2: numerics correct at 4x4; compile blocker (coordinator)
+WIP commit `4a36f71` holds all story #2 work. Do not redo attempts 1 or 2.
 
-Worker 2 (dispatch ctx_ed36a8c4edd9) ran from WIP `772766a`, retired by
-pre-emptive freeze before compaction (the new rule: retire workers BEFORE
-auto-compaction; a compacted worker degrades and never reports). Its report:
-`reports/story02-attempt2.md`.
+- `models/gaudi/resin_models_gaudi/deepseek_v41/vision.py`: weights, tables, the Synapse graph,
+  the program, and the preforward. The graph is per (n_h, n_w). npad = ceil(n/64)*64 columns
+  everywhere. Padding carries patch bias, cos 1, sin 0. Rope runs as 3 nodes (q and k via rope3
+  base 0/1024, v via vit_vqkv), plus mask node, sdpa mask port, and reshape nodes.
 
-- Vision tower numerically correct at a 4x4 grid: 32-block aligner err
-  1.2e-3 vs numpy (bf16 noise), no NaN. Attempt 1's
-  0.78/1.29/3.7e-7 contradiction was three probe bugs, not device bugs.
-- Real fixes: `vit_rope3` rewritten (tensor-select-by-param was invalid;
-  128-lane stores into a 64-wide dim silently clamped); sdpa pad-mask
-  kernels `vit_smask`/`vit_smask64` added (unmasked padding was the whole
-  block>=1 error and the NaN).
-- NEW BLOCKER: any grid other than 4x4 fails `synGraphCompile status=26`
-  with a fresh cache. Suspects: vit_smask geometry vs 128-lane stores, the
-  rope3/vqkv geometry, vit_unfold at nl > 4. Bisect lead in the report.
-- Leftovers: debug kernels vit_dump3/4/b to delete before commit; one stray
-  bash PID 3739752 on typhon from attempt 1 to kill.
-- No servers run; cards idle; no acceptance evidence captured yet.
+- Kernels in `models/gaudi/resin_models_gaudi/kernels/`: vit_unfold, vit_rope3 (rewritten),
+  vit_vqkv, vit_smask, vit_smask64, vit_gelu, vit_swiglu32, vit_norm, vit_copy, vit_hsum,
+  vit_merge, vit_zero(_g), moe_route_vl. Delete debug dumps vit_dump, vit_dump3, vit_dump4, and
+  vit_dumpb before commit, with their glue.cpp geoms, APs, and entries.
 
-Worker 3 starts from this commit. Reports so far (PROGRESS + attempt1 +
-attempt2) exceed two, so a synthesis worker merges them into this file.
+- `synapse/native/glue.cpp`: geometry entries for the vit kernels. The rope3/vqkv geometry is [16,
+  sz(input qkv, dim1)/2]. smask64 has its own geometry. rope3/vqkv/smask APs fall through to
+  nullptr. See the comment in ap_for.
 
----
+- Rust, in `crates/resin-gaudi/src/ds41/mod.rs` and `crates/resin-py/src/gaudi*.rs`: check_plan
+  media (≤1 image), set_media/lead() vision side, step-frame transport, follower apply_vision,
+  Ds41Fill marker + vmeta table, moe_route_vl bias selection.
 
-## 2026-02-11 — Story #2 attempt 1 ends; worker replaced (coordinator)
+- Other edits: ds41 `layers.py`, `model.py`, `native.py`, `runner.py`, `weights.py`, `eg_gate.c`,
+  `resin/models/deepseek_v41/config.py`, `deploy/models.py` (media flag), CHANGELOG.md,
+  `models/gaudi/tests/test_ds41_vision.py`.
 
-### Story #1 — DONE, committed `ba51e63`
+- Design: the vision graph runs per image before language prefill. A vmeta table (8 i32) per row
+  carries (start_pos, h, w, align base) to the merge kernel. Spans stay intact across prefill
+  chunks. Align-region rebinding for multi-image is not built (story 4 path).
 
-- `scripts/check_vision_pin.py`, `tests/test_deepseek_vision_pin.py` +
-  fixture, `docs/deepseek-vision-build.md`. Verified on typhon: 17 `ok:`
-  lines exit 0 on the checkpoint copy; three doctored copies each failed with
-  a named mismatch. Acceptance boxes checked in the story file.
+### Verified numerics
 
-### Story #2 — IN PROGRESS, uncommitted work in the tree (WIP commit follows)
+`~/vit_bisect.py` on typhon measured every number below. It runs the production `vision.py` graph
+with a fresh RESIN_GAUDI_CACHE at grid 4x4 (npad 64, n 16). Blocks 0/1/2/4/8/16/32 give 3.9e-7 /
+4.0e-4 / 4.0e-4 / 5.8e-4 / 1.3e-3 / 3.5e-3 / 1.2e-3, no NaN. The 1.2e-3 at 32 blocks is bf16 noise.
+Additional proofs: probe21 (att 1.86e-3 one block, head partials 1e-4 to 4e-4) and vd.py dumps
+(x0/h/qkv 7e-7, att/x1 2.1e-3, x2 2.2e-3), plus a byte audit of all 264 production weight regions
+(all byte-equal, no overlap). No grid other than 4x4 is verified. See open problem 1.
 
-Worker 1 (pi, flourite/qwen3.8-flash-next, dispatch ctx_db8cb6b0a305) ran
-~3.5h. It became unstable from repeated context auto-compaction (turns cut
-mid-tool-call) and was fenced. Its own handoff report is
-`reports/story02-attempt1.md` — the authoritative account of state, verified
-numerics, typhon layout, exact repro commands, and rules learned. Read it
-before touching story 02 code.
+### Open problems, ranked
 
-What the coordinator observed from the worker's terminal and the tree:
+1. Every grid other than 4x4 fails `synGraphCompile` status=26 with a fresh cache, program
+  `ds41_vit_<h>_<w>_v2`. NH=3 NW=5, NH=6 NW=9, and NH=12 NW=12 all fail. 4x4 compiles and runs
+  correct. Suspects: the generic vit_smask geometry vs 128-lane stores (npad≥128), the rope3/vqkv
+  geometry `is[1] = sz(input qkv, dim 1) / 2`, and vit_unfold at nl > 4. First move: remove the
+  mask nodes (mask=none in sdpa) and recompile 6x9 to localize. Then bisect one node family at a
+  time with env flags in vision.py. Attempt 1 compiled 6x9 in the pre-mask tree, so the attempt 2
+  pass introduced the regression. This blocks the 6x9-ish (300x450) acceptance grid. Repro:
+   `cd ~/inference/wright-vision/ds4.1/repo && NH=6 NW=9 RESIN_GAUDI_CACHE=/tmp/vcNEW PATH=$HOME/.local/bin:$PATH .venv/bin/python ~/vit_bisect.py 0 1 2`
 
-- Code written (see WIP commit):
-  - 9 new TPC kernels: `models/gaudi/resin_models_gaudi/kernels/vit_*.c`
-    (unfold, rope3, gelu, swiglu32, norm, zero, merge) and `moe_route_vl.c`.
-  - New `models/gaudi/resin_models_gaudi/deepseek_v41/vision.py` (weights,
-    tables, Synapse graph, program, preforward).
-  - Edits: ds41 `layers.py`, `model.py`, `native.py`, `runner.py`,
-    `weights.py`; `glue.cpp` (geometry entries for the vit kernels);
-    Rust `resin-gaudi/src/ds41/mod.rs`, `resin-py/src/gaudi*.rs`;
-    `resin/models/deepseek_v41/config.py`; `deploy/models.py` (media flag);
-    CHANGELOG.md.
-- Design decisions taken (from the worker's working notes):
-  - Vision graph runs per image before language prefill; align-region
-    rebinding per image handles multi-image later (story 4 path noted, not
-    built).
-  - `vmeta` table (8 i32) per row carries (start_pos, h, w, align base) to
-    the merge kernel; span kept intact across prefill chunks by design.
-  - New kernels needed explicit geometry entries in `glue.cpp`;
-    `moe_route_vl` inherits the `moe_route` prefix entry.
-- Open problem at cutoff: numeric error in the vision graph output on
-  typhon; see "Where the bug stands" below and the tables in the report.
-- Typhon: test scripts at `~/vit_smoke.py`, `~/vit_bisect.py`; logs in
-  `/tmp/vit_*.log`; build lives in `~/inference/wright-vision/ds4.1/repo`.
-  No full server bring-up was reached; no acceptance evidence captured yet.
+2. Server bring-up on typhon, then the four evidence items: non-stream 200 with a sane answer,
+  `stream:true` SSE, `scripts/check_server.py --image`, and a Gaudi test in `models/gaudi/tests/`.
+  Deploy to `~/inference/wright-vision/ds4.1/ds4.1` (attempt 2 report, next step 2). Problem 1
+  gates this.
 
-### Where the bug stands (from worker 1's report, condensed)
+3. No test covers the LM-side path: vit_merge (it reads get_dim_size of a stream input; pass H and
+  T as node params if the server misbehaves with an image), vit_zero_g, moe_route_vl span bias,
+  set_media/check_plan, and the engram marker fill.
 
-- The device vision chain is proven correct at 4x4 by identity probes
-  (`~/probe13.py`, err 3.7e-7). The same graph fed weights from
-  `prepare_vision` gives 1.29, and the tower path gives 0.78 — three
-  deterministic results for identical device work.
-- Prime suspect: `prepare_vision`/`bf16_to_f32` emitting non-C-contiguous
-  (F-order) arrays that `h2d` uploads byte-wrong despite elementwise-equal
-  comparisons. Next move: d2h + byte-hash each bound region, first mismatch
-  names the bug.
-- blocks-1 error is small and finite; blocks-2 NaN likely follows from
-  blocks-1.
+4. Cleanup before commit: delete the debug kernels and glue entries; run local CI (ruff, pytest
+  subset, cargo clippy/test on typhon); kill the stray bash PID 3739752 on typhon from attempt 1;
+  kill all wright servers; write MODIFICATIONS.md entries for the upstream Rust files. Commit
+  nothing. Leave the tree dirty per directive.
 
-### Next steps (for worker 2)
+### Rules learned (do not re-derive)
 
-Follow "Recommended next steps" in `reports/story02-attempt1.md` (numbered
-there, 1-5). In short: fix the upload-byte contradiction, re-run the bisect
-table, verify the LM merge side, then server bring-up and the four evidence
-items (single-image POST, SSE, `check_server.py --image`, Gaudi test).
+- sdpa_recomp_fwd_bf16: q,k,v,o dims (64, tokens, heads, 1); token-major memory
+  linear(d,t,h,s)=d+64(t+Tq(h+H s)); out same. It needs its 4th (mask) input: additive bf16, 0 for
+  visible keys, −30000 for hidden keys (`attn_slot_mask.c` documents the format). Unmasked padding
+  caused the whole block≥1 error and the block-2 "NaN".
 
-### Reporting discipline for every worker (new rule)
+- Synapse tensor memory is dim0-fastest. View a dump region as `mem.reshape(cols, rows).T`, never
+  `reshape(rows, cols)`. h2d uploads the numpy array bytes as-is: pass arrays in device memory
+  order (dim0-fastest = numpy F-order; `loading/upload.py::_plain` does NOT transpose).
 
-Context auto-compaction destabilized worker 1 at ~3.5h / 100M tokens.
-Every worker keeps a live handoff file (`reports/story02-attempt<N>.md`),
-written early and updated whenever it learns something a successor must
-know. Never let the context fill without a current report. When the report
-is current, report `worker_done`; the coordinator queues the next worker.
-When reports exceed two, the coordinator queues a synthesis worker to
-merge them into this file.
+- batch_gemm (params `??`=False,True): A(K,M,S) B(K,N,S) → C(N,M,S), C[n,m,s]=Σ_k
+  A[k,m,s]B[k,n,s], declared-dim memory, OK with small dims. The slot order pairs dim e with slot h
+  as e + 64*(m + 1024*h). The flattened-1024 order for wo4: `o.transpose(1, 2, 0).reshape(n, DIM)`.
+  `transpose(1, 0, 2)` mixes heads and produced a phantom "att err 0.36".
 
-### Standing facts for all workers
+- get_dim_size of a stream input is unreliable in-kernel. rope3 once read dim1=1 from the stream
+  qkv. Pass H and F as node params (vit_hsum, vit_swiglu32).
 
-- Build on typhon with `scripts/build_gaudi.sh --dev` (commit d434144).
-- Pinned build facts: `docs/deepseek-vision-build.md`.
-- Story #1 is done; do not redo it. `/v1/models` vision reporting (story
-  09) rides on the `deploy/models.py` media flag flip.
+- A tensor handle cannot be selected by a runtime value inside a TPC kernel. A 128-lane store into
+  a 64-wide dim 0 silently clamps its second half. Both facts explain the old rope3 bugs.
+
+- gelu/softmax/silu/rms_norm builtins fail (status 26). Write custom kernels.
+
+- No RMW: a node may write a persistent tensor only as its sole output. The compiler eliminates
+  dead nodes.
+
+- synGraphCompile FAILS (status 26) when rope3/vqkv/smask get a custom AP entry as written. They
+  fall through to nullptr (allRequired), which compiles and is numerically fine. Revisit only for
+  perf.
+
+- Debug-graph quirk: a kernel writing a PERSISTENT tensor may not read a GEMM output in small
+  graphs (status 26). That is an artifact. Production graphs compile fine. Do not chase it. Dump
+  only kernel-produced tensors.
+
+- Kernel GUIDs are `rg_<file-stem>_f32`. Kernels auto-glob from `kernels/*.c`. Geometry dispatch
+  is by prefix in glue.cpp `geom_for`. `moe_route_vl` inherits the `moe_route` prefix entry.
+
+- Keep a live handoff file (`reports/story02-attempt<N>.md`) from the start. Update it whenever
+  you learn something a successor must know. Retire workers BEFORE auto-compaction. A compacted
+  worker degrades and never reports.
+
+### Resolved claims (do not rediscover)
+
+- The 0.78 / 1.29 / 3.7e-7 three-result contradiction: probe bugs, not device bugs. The 1.29 came
+  from probe15 with `MODE="copy"`, which bound identity weights. The 0.78 came from vit_bisect
+  reading the align region with a transposed layout (fixed: `ravel()`, column-major). The
+  prepare_vision/F-order byte-upload suspect is disproven: every production weight region is
+  byte-equal to its host tensor.
+
+- The blocks-1 errors (0.100/0.141) and the blocks-2 NaN: the graph attended to padding tokens.
+  The smask kernels fixed both. No NaN in 32 blocks.
+
+- The per-grid table from attempt 1 (4x4/5x5 blocks-0 values 0.78/0.803, NaNs) is superseded by
+  the Verified numerics above. Do not reuse it.
+
+- The q/k/v labels in probe11 were swapped. Trust the sdpa layout line above.
+
+- vit_isdbg.c no longer exists. It was a diagnostic only.
+
+### Typhon state
+
+- Repo: `~/inference/wright-vision/ds4.1/repo`, kept in sync by rsync from the mac. Use a fresh
+  RESIN_GAUDI_CACHE dir per run. Junk caches sit in /tmp/vc*. Grid sweep log: /tmp/grid.log.
+
+- Probes: `~/vit_bisect.py` (reference correct: ravel layout, 1-2-0 wo flatten), probe4 to
+  probe26, refcmp.py, dissect.py, and vd.py. Worker 2 removed the vd.py dump hooks from vision.py
+  after use, so vd.py no longer runs as-is.
+
+- Probe checkpoint: `~/models/DeepSeek-V4.1-Flash`. Server bring-up uses
+  `~/inference/models/DeepSeek-V4.1-Flash-1017`.
+
+- After python edits, rsync vision.py, kernels/*.c, and glue.cpp (the attempt 1 report holds the
+  exact commands). Rebuild the rust extension only when rust changes: `maturin develop --uv --generate-stubs`.
+
+### Standing facts
+
+- Story #1 is done, committed `ba51e63`. Do not redo it. The story 09 `/v1/models` vision
+  reporting rides on the `deploy/models.py` media flag flip.
+- Build on typhon with `scripts/build_gaudi.sh --dev` (commit d434144). Pinned build facts:
+  `docs/deepseek-vision-build.md`.
