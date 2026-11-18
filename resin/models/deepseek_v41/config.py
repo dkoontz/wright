@@ -93,14 +93,6 @@ class DeepSeekV41Config:
         }
         if text.get("scoring_func") != "sqrtsoftplus":
             raise ValueError("DeepSeek-V4.1 requires sqrtsoftplus routing")
-        arrays = {
-            "compress_ratios",
-            "kv_source_layers",
-            "index_source_layers",
-            "engram_layer_ids",
-            "engram_num_embeddings",
-            "dspark_target_layer_ids",
-        }
         data: dict[str, Any] = {}
         for name in cls.__dataclass_fields__:
             if name == "expert_dtype":
@@ -113,7 +105,8 @@ class DeepSeekV41Config:
                 value = scaled[name]
             else:
                 value = text[renamed.get(name, name)]
-            data[name] = tuple(value) if name in arrays else value
+            # the tuple fields (the compress ratios, the layer id lists) arrive as JSON lists
+            data[name] = tuple(value) if isinstance(value, list) else value
         config = cls(**data)
         config.validate()
         if config.vision and (config.image_token_id < 0 or values["vision_config"].get("model_type") != "deepseek_v41_vision"):

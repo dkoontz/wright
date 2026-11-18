@@ -540,7 +540,7 @@ def ffn_graph(device: Device, dims: Dims, tokens: int, paged: bool = False) -> G
             [logits, lg.input("router_bias", (E,), F32),
              lg.input("router_bias_vl", (E,), F32), lg.input("tok", (T,), I32), lg.meta()],
             [ids, wts],
-            struct.pack("<iiif", K, E, d.route_scale, d.image_token_id),
+            struct.pack("<iifi", K, E, d.route_scale, d.image_token_id),
         )  # fmt: skip
     else:
         lg.node(

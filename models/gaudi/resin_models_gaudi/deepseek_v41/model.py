@@ -1159,7 +1159,7 @@ class DeepSeekV41Gaudi:
             other = next(k for k in (0, 1) if k != cur)
             ops["ffn"] = self._op(
                 self.r["ffn", s], layer,
-                {"meta": t("meta"), "X": x[cur], "c": cin, "p": rd(pin), "X_out": x[other], "c_out": c[cnext],
+                {"meta": t("meta"), "tok": t("tok"), "X": x[cur], "c": cin, "p": rd(pin), "X_out": x[other], "c_out": c[cnext],
                  "p_out": p[pnext]},
             )  # fmt: skip
             ops["p_attn"], ops["p_ffn"], ops["x_ffn"] = pin, p[pnext], x[other]
@@ -1265,7 +1265,7 @@ class DeepSeekV41Gaudi:
             cnext, pnext = 1 - cnext, 1 - pnext
             ops["ffn"] = self._op(
                 self.r["dsp_ffn", s], layer,
-                {"meta": t("meta"), "X": x[cur], "c": cin, "p": rd(pin), "X_out": x[1 - cur], "c_out": c[cnext],
+                {"meta": t("meta"), "tok": t("tok"), "X": x[cur], "c": cin, "p": rd(pin), "X_out": x[1 - cur], "c_out": c[cnext],
                  "p_out": p[pnext]},
             )  # fmt: skip
             ops["p_attn"], ops["p_ffn"] = pin, p[pnext]

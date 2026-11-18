@@ -3,6 +3,35 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-18 — Story #2 attempt 5: server reached; vit_merge blocker (coordinator)
+
+Worker 5 (dispatch ctx_b5298511b583) froze at ~70% context. Its report:
+`reports/story02-attempt5.md` (fold at next synthesis). Deltas from the
+synthesis below:
+
+- BLOCKER (well-localized, fix pattern known): rg_vit_merge_f32 leaves
+  80% of output unwritten (sentinel cells) at every step size — its
+  rank-2 [40, T] index space does not match the kernel's
+  one-row-block-per-member loop, so 4 of 5 embedding rows are
+  uninitialized memory in vision builds. Every request, text included,
+  returns noise. ~/v5merge.py on one card proves it. Fix = rank-1
+  geometry + u/nb decode (attempt-4 pattern), spelled out in the report.
+  Same-class risk: vit_unfold and vit_smask need coverage probes before
+  trusting any image answer.
+- Server was brought to ready twice on 8 cards; /v1/models reports
+  supports_vision true. Evidence item 4 (Gaudi test) PASSED
+  (/tmp/evidence/gaudi-test-pass.log). Items 1-3 (non-stream answer, SSE,
+  check_server --image) NOT captured. Server stopped; cards idle.
+- Fixed en route: 5 test-only bugs in test_ds41_vision.py; 3 real startup
+  blockers (struct.pack for rg_moe_route_vl_f32, tok never bound for ffn
+  ops, a ty diagnostic in the config loader + a registry test the media
+  flag broke); sync-typhon.sh moved to scripts/ with docs line; ruff/ty/
+  full hardware-free pytest clean on typhon.
+- Worker 6 also needs two rg_eg_gate_f32 call-site fixes in
+  models/gaudi/tests/test_ds41_kernels.py (old kernel signature).
+
+---
+
 ## 2026-11-18 — Story #2 synthesis: numerics good, evidence pending (synthesis worker)
 
 This entry folds attempts 1 to 4 (raw reports: `reports/story02-attempt{1,2,3,4}.md`. Do not

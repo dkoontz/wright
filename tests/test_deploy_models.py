@@ -223,10 +223,11 @@ def test_model_capabilities_come_from_the_preset_and_its_recipe(name, tmp_path):
     # The dense Qwen3.5 recipe ignores reasoning_effort, thus it has no levels.
     expected = None if spec.recipe == "qwen3_5" else THINKING_LEVELS[spec.family]
     assert capabilities.thinking_levels == expected
-    assert capabilities.input_modalities == ("text",) and not spec.media
+    want = ("text", "image") if spec.media else ("text",)
+    assert capabilities.input_modalities == want
     assert capabilities.output_modalities == ("text",)
-    media = model_capabilities(replace(spec, media=True), recipe)
-    assert media.input_modalities == ("text", "image")
+    media = model_capabilities(replace(spec, media=False), recipe)
+    assert media.input_modalities == ("text",)
 
 
 def make_checkpoint(path, required_files):
