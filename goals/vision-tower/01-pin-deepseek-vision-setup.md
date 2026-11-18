@@ -5,15 +5,15 @@ stories share one build.
 
 ## Acceptance criteria
 
-- [ ] Given the checkpoint copy on the checks host, when I run one pin-check
+- [x] Given the checkpoint copy on the checks host, when I run one pin-check
       command pointed at its directory, then it exits 0 and prints each thing
       it confirmed: revision, the 259 `vision.*` tensors and the shard they
       live in, and every vision geometry value in `config.json` equal to the
       value the engine uses.
-- [ ] Given that copy has drifted (wrong revision, a missing vision tensor, or
+- [x] Given that copy has drifted (wrong revision, a missing vision tensor, or
       a changed geometry value), when I run the same command, then it fails
       with a message naming the mismatch.
-- [ ] Given a fresh checkout and no Gaudi cards, when I run the hardware-free
+- [x] Given a fresh checkout and no Gaudi cards, when I run the hardware-free
       test suite, then a test comparing the engine's vision geometry constants
       against the pinned values from this checkpoint passes, and a changed
       constant makes it fail.
