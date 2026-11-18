@@ -9,3 +9,8 @@ Requires: #2
 Story 02 clears the registry's media flag, which makes `/v1/models` report
 image input at the same time. This story is now a verification of that
 report, not an implementation.
+
+## Result (validation pass 1, 2026-11-19)
+
+PASS on the live server. `/v1/models` reports `supports_vision: true` and
+`input_modalities: ["text","image"]`.

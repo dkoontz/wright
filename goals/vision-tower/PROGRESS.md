@@ -3,6 +3,36 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-19 — Validation pass 1 results; story 04 needs a change (coordinator)
+
+Worker 11 (dispatch ctx_335a60a7b67e) verified stories 03-09, 11, 12 against the live
+server with 21 sequential requests, no restart. Report `reports/validation-pass1.md`,
+evidence `evidence/validation-pass1/`, commit `0cc7c40`. Verdicts: 03 PASS, 04 FAIL,
+05 PASS, 06 PASS, 07 PARTIAL (needs story 11's counter to prove reuse), 08 not runnable
+on this server (code path verified), 09 PASS, 11 FAIL (no vision metric exists), 12 draft
+collected, nothing published. Each story file now carries its result.
+
+Story 04 is the first story that needs a change to wright, as expected. The user was
+shown the failure and the one-line root cause (`rg_vit_copy_f32` writes aligner row 0 for
+every image; `Vision.meta` expects stacked rows), and approved: fix now, PAUSE before
+deploying to the cards.
+
+Worker 12 (dispatch ctx_88d59a8905ae, kept open) writes the story 04 fix, card-free only:
+per-image destination offset for the aligner copy, a CPU regression guard, no ssh, no
+requests to 8083, no commits. Report target `reports/story04-multimage-fix.md`. Rust
+rebuilt? noted there; decide the deploy (rsync + maybe maturin + a restart that needs the
+server exclusively) after it reports.
+
+The live server (ctx 262144, drafts 3) keeps serving other traffic throughout. Worker 10
+(the code map) failed three times with no output; closed, not retried — worker 11's report
+and coordinator code reads cover its scope.
+
+Still to schedule, in order after the story 04 fix verifies on cards: story 11 (metric
+emit, a small change), story 07 re-measure, story 13 (boot matrix + fail-fast preflight,
+needs the server exclusively), story 10 (text-only speed, needs the server exclusively),
+story 12 publication (ask the user where), story 08 live check (needs a text-only preset
+somewhere).
+
 ## 2026-11-19 — Stories 03-13: validation phase starts (coordinator)
 
 Story 02 is confirmed working by the user (the server answered the content of a live input
