@@ -464,9 +464,12 @@ static GeomFn geom_fnext(const char* n) {
     return nullptr;
 }
 
-// vit_rope3: a token pair of one of the 48 head tensors of q|k|v per member
+// vit_rope3 (q or k, by the base param) and vit_vqkv (v): one head and one token pair per
+// member. The token count comes from input 0 (the qkv GEMM's output).
 static bool geom_vit_rope3(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
-    is[0] = (sz(p, true, 0, 1) + 1) / 2; is[1] = 3 * sz(p, true, 0, 2); *rank = 2; return true;
+    is[0] = 16;  // the config's H
+    is[1] = sz(p, true, 0, 1) / 2;
+    *rank = 2; return true;
 }
 // vit_zero_g: a token column (input 0 is the token table; the output is the gathered values)
 static bool geom_vit_zero(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
@@ -496,17 +499,35 @@ static bool geom_vit_hsum(const HabanaKernelParams* p, uint64_t is[5], uint32_t*
 static bool geom_vit_merge(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
     is[0] = sz(p, true, 0, 0) / 128; is[1] = sz(p, true, 0, 1); *rank = 2; return true;
 }
+// vit_smask: a key block of a query column; vit_smask64: a query pair of the 64-key case.
+static bool geom_vit_smask(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = sz(p, false, 0, 0) / 128; is[1] = sz(p, false, 0, 1); *rank = 2; return true;
+}
+static bool geom_vit_smask64(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = sz(p, false, 0, 1);
+    *rank = 1; return true;
+}
+// vit_dump4: a column of the source's dim 1
+static bool geom_vit_dump4(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = sz(p, true, 0, 1);
+    *rank = 1; return true;
+}
 static GeomFn geom_for(const char* n) {
     auto is = [&](const char* pre) { return strncmp(n, pre, strlen(pre)) == 0; };
     if (is("spec_fix")) return geom_one;
     if (is("vit_norm")) return geom_columns;
     if (is("vit_gelu")) return geom_elem;
     if (is("vit_swiglu32")) return geom_elem64;
+    if (is("vit_smask64")) return geom_vit_smask64;
+    if (is("vit_smask")) return geom_vit_smask;
     if (is("vit_rope3")) return geom_vit_rope3;
+    if (is("vit_vqkv")) return geom_vit_rope3;
     if (is("vit_unfold")) return geom_vit_unfold;
     if (is("vit_merge")) return geom_vit_merge;
     if (is("vit_copy")) return geom_vit_copy;
     if (is("vit_dump")) return geom_vit_dump;
+    if (is("vit_dump3")) return geom_vit_dump;
+    if (is("vit_dump4")) return geom_vit_dump4;
     if (is("vit_hsum")) return geom_vit_hsum;
     if (is("moe_route_vl")) return geom_moe_route_vl;
     if (is("vit_zero")) return geom_vit_zero;
@@ -595,6 +616,28 @@ static void ap_kv_gather(const HabanaKernelParams*, HabanaKernelInstantiation* i
     amap(o, 0, 0, 256, 0, 255); amap(o, 1, 1, 32, 0, 31); amap(o, 2, 2, 1, 0, 0);
 }
 
+// vit_qap: the shared access pattern of the three. The qkv input is declared fully accessed
+// (its rows depend on the base param, which node geometry cannot read back); the bf16 output
+// is (64, tokens, heads, 1): dim0's 64 lanes and the head pair 2j, 2j+1 per store.
+static void ap_vit_qap(const HabanaKernelParams* p, HabanaKernelInstantiation* inst, int nq) {
+    const int rows = int(sz(p, true, 0, 0)), n2 = int(sz(p, true, 0, 1)) / 2;
+    for (int t = 0; t < nq; t++) {
+        TensorAccessPattern& w = inst->inputTensorAccessPattern[t];
+        w.allRequired = 0;
+        amap(w, 0, 0, 0, 0, (t ? 64 : rows) - 1);
+        amap(w, 1, 1, 2, 0, 1);
+    }
+    TensorAccessPattern& o = inst->outputTensorAccessPattern[0];
+    o.allRequired = 0;
+    amap(o, 0, 0, 0, 0, 127);
+    amap(o, 1, 0, n2, 0, n2 - 1);
+}
+static void ap_vit_rope3(const HabanaKernelParams* p, HabanaKernelInstantiation* inst) {
+    ap_vit_qap(p, inst, 3);
+}
+static void ap_vit_vqkv(const HabanaKernelParams* p, HabanaKernelInstantiation* inst) {
+    ap_vit_qap(p, inst, 1);
+}
 // attn_slot_q
 static void ap_slot_q(const HabanaKernelParams*, HabanaKernelInstantiation* inst) {
     TensorAccessPattern& o = inst->outputTensorAccessPattern[0];
@@ -664,6 +707,8 @@ static void ap_mx4_dec(const HabanaKernelParams* p, HabanaKernelInstantiation* i
 static void ap_mx4_decs(const HabanaKernelParams* p, HabanaKernelInstantiation* inst) { ap_mx4(p, inst, true); }
 
 static ApFn ap_for(const char* n) {
+    if (strcmp(n, "vit_rope3") == 0) return ap_vit_rope3;
+    if (strcmp(n, "vit_vqkv") == 0) return ap_vit_vqkv;
     if (strcmp(n, "mx4_dec") == 0) return ap_mx4_dec;
     if (strcmp(n, "mx4_decs") == 0) return ap_mx4_decs;
     if (strcmp(n, "x8_copy") == 0) return ap_x8_copy;

@@ -6,14 +6,13 @@
 // slot order e + 64 * (m + M * h)). This kernel adds the head partials and the bias:
 // out(m, t) = bias(m) + sum_h x(m, t, h). A 64-lane vector covers the hidden block.
 // tensors: 0 x (M, n, H) f32  1 bias (M) f32 | 2 out (M, n) f32
-// params: none. index space: [M / 64, n]
+// params: H (a stream tensor's dims are not readable in-kernel). index space: [M / 64, n]
 #include "common.h"
 
-void main(tensor x, tensor bias, tensor out)
+void main(tensor x, tensor bias, tensor out, int H)
 {
     const int5 off = get_index_space_offset();
     const int5 end = off + get_index_space_size();
-    const int H = get_dim_size(x, 2);
     for (int b = off[0]; b < end[0]; b++) {
         const float64 bv = v_f32_ld_tnsr_b((int5){64 * b, 0, 0, 0, 0}, bias);
         for (int t = off[1]; t < end[1]; t++) {

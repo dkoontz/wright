@@ -102,12 +102,29 @@ def build_graph(device, n_h: int, n_w: int) -> Graph:
     heads = (HDIM, npad, HEADS, 1)
     for i in range(BLOCKS):
         p = f"b{i}."
-        qkv = gemm(norm(x, p + "n1"), DIM, p + "wqkv", 3 * DIM, f"{p}wqkv")
+        h = norm(x, p + "n1")
+        qkv = gemm(h, DIM, p + "wqkv", 3 * DIM, f"{p}wqkv")
         q, k, v = (g.tensor(heads, BF16) for _ in range(3))
-        g.node("rg_vit_rope3_f32", [qkv, cs, sn], [q, k, v], struct.pack("i", HEADS))
+        # one kernel per operand (a TPC kernel cannot pick an output tensor by a runtime value),
+        # each writing (128, npad * HEADS / 2) bf16 (a 128-lane store cannot span dim 0 = 64)
+        t3 = (g.tensor((128, npad * HEADS // 2), BF16) for _ in range(3))
+        tq, tk, tv = t3
+        g.node("rg_vit_rope3_f32", [qkv, cs, sn], [tq], struct.pack("ii", 0, npad // 2))
+        g.node("rg_vit_rope3_f32", [qkv, cs, sn], [tk], struct.pack("ii", DIM, npad // 2))
+        g.node("rg_vit_vqkv_f32", [qkv], [tv], struct.pack("i", npad // 2))
+        for src, dst in ((tq, q), (tk, k), (tv, v)):
+            g.node("reshape", [src], [dst])
         o4 = g.tensor((HDIM, npad, HEADS, 1), F32)
         mx, li = g.tensor((1, npad, HEADS, 1), F32), g.tensor((1, npad, HEADS, 1), I32)
-        g.node("sdpa_recomp_fwd_bf16", [q, k, v], [o4, mx, li], sdpa_stats())
+        # attention sees the real patches only: the additive mask hides the padding keys
+        mask = g.tensor((npad, npad, 1, 1), BF16)
+        if npad == 64:  # 64 keys do not fill a 128-lane store; see vit_smask64.c
+            m2 = g.tensor((128, npad // 2), BF16)
+            g.node("rg_vit_smask64_f32", [], [m2], struct.pack("i", n))
+            g.node("reshape", [m2], [mask])
+        else:
+            g.node("rg_vit_smask_f32", [], [mask], struct.pack("i", n))
+        g.node("sdpa_recomp_fwd_bf16", [q, k, v, mask], [o4, mx, li], sdpa_stats())
         # sdpa's output is slot-major (dim, token, head), so wo runs per head: one batch GEMM
         # over the head slots (the weight's columns permuted at load) and a sum over them.
         o3 = g.tensor((HDIM, npad, HEADS), F32)
@@ -115,7 +132,7 @@ def build_graph(device, n_h: int, n_w: int) -> Graph:
         c4 = g.tensor((DIM, npad, HEADS), F32)
         g.node("batch_gemm", [o3, weight(p + "wo4", (HDIM, DIM, HEADS))], [c4], GEMM_NT)
         att = g.tensor((DIM, npad), F32)
-        g.node("rg_vit_hsum_f32", [c4, weight(p + "wo.b", (DIM,))], [att])
+        g.node("rg_vit_hsum_f32", [c4, weight(p + "wo.b", (DIM,))], [att], struct.pack("i", HEADS))
         x1 = g.tensor((DIM, npad), F32)
         g.node(
             "rg_add_rms_f32",
@@ -125,7 +142,7 @@ def build_graph(device, n_h: int, n_w: int) -> Graph:
         )  # fmt: skip
         mlp = gemm(norm(x1, p + "n2"), DIM, p + "w1", 2 * INTER)
         u = g.tensor((INTER, n), F32)
-        g.node("rg_vit_swiglu32_f32", [mlp], [u])
+        g.node("rg_vit_swiglu32_f32", [mlp], [u], struct.pack("i", INTER))
         mlp_out = gemm(u, INTER, p + "w2", DIM)
         x = g.tensor((DIM, npad), F32)
         g.node(

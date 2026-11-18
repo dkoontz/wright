@@ -7,6 +7,43 @@ up.
 
 ---
 
+## 2026-02-11 — Story #2 attempt 2: vision tower numerics CORRECT at 4x4 (worker 2)
+
+Full handoff: `reports/story02-attempt2.md`. Headline: the 32-block aligner
+output matches the numpy reference at 1.2e-3 (bf16 noise) at a 4x4 grid;
+the two real bugs were `vit_rope3` (tensor-select + 128-lane store) and the
+missing sdpa pad mask (new `vit_smask*` kernels). OPEN: any grid other than
+4x4 now fails `synGraphCompile` (status 26) — bisect next. No servers were
+started; the typhon box is idle. Tree left dirty per directive.
+
+---
+
+## 2026-02-11 — Story #2 attempt 2: numerics correct at 4x4; compile blocker (coordinator)
+
+Worker 2 (dispatch ctx_ed36a8c4edd9) ran from WIP `772766a`, retired by
+pre-emptive freeze before compaction (the new rule: retire workers BEFORE
+auto-compaction; a compacted worker degrades and never reports). Its report:
+`reports/story02-attempt2.md`.
+
+- Vision tower numerically correct at a 4x4 grid: 32-block aligner err
+  1.2e-3 vs numpy (bf16 noise), no NaN. Attempt 1's
+  0.78/1.29/3.7e-7 contradiction was three probe bugs, not device bugs.
+- Real fixes: `vit_rope3` rewritten (tensor-select-by-param was invalid;
+  128-lane stores into a 64-wide dim silently clamped); sdpa pad-mask
+  kernels `vit_smask`/`vit_smask64` added (unmasked padding was the whole
+  block>=1 error and the NaN).
+- NEW BLOCKER: any grid other than 4x4 fails `synGraphCompile status=26`
+  with a fresh cache. Suspects: vit_smask geometry vs 128-lane stores, the
+  rope3/vqkv geometry, vit_unfold at nl > 4. Bisect lead in the report.
+- Leftovers: debug kernels vit_dump3/4/b to delete before commit; one stray
+  bash PID 3739752 on typhon from attempt 1 to kill.
+- No servers run; cards idle; no acceptance evidence captured yet.
+
+Worker 3 starts from this commit. Reports so far (PROGRESS + attempt1 +
+attempt2) exceed two, so a synthesis worker merges them into this file.
+
+---
+
 ## 2026-02-11 — Story #2 attempt 1 ends; worker replaced (coordinator)
 
 ### Story #1 — DONE, committed `ba51e63`
