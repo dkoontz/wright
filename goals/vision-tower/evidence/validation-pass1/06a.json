@@ -1,0 +1,22 @@
+{
+ "model": "ds41-vision",
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "image_url",
+     "image_url": {
+      "url": "data:image/png;base64,<BASE64 4540 chars; red42.png, sha256 prefix in png-sha256.txt>"
+     }
+    },
+    {
+     "type": "text",
+     "text": "What does this image show?"
+    }
+   ]
+  }
+ ],
+ "max_tokens": 1,
+ "temperature": 0
+}

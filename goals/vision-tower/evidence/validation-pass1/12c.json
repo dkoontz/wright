@@ -1,0 +1,1 @@
+{"model": "ds41-vision", "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,<BASE64 5944 chars; sha256 prefix see png-sha256.txt>"}}, {"type": "text", "text": "What text appears on this page?"}]}], "max_tokens": 48, "temperature": 0}

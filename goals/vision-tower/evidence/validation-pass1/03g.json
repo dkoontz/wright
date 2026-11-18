@@ -1,0 +1,1 @@
+{"model": "ds41-vision", "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}}, {"type": "text", "text": "What is in this image?"}]}], "max_tokens": 48, "temperature": 0}
