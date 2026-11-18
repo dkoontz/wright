@@ -3,42 +3,15 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
-## 2026-11-18 — Story #2 attempt 5: server reached; vit_merge blocker (coordinator)
+## 2026-11-18 — Story #2 synthesis: server boots; vit_merge is the blocker (synthesis worker)
 
-Worker 5 (dispatch ctx_b5298511b583) froze at ~70% context. Its report:
-`reports/story02-attempt5.md` (fold at next synthesis). Deltas from the
-synthesis below:
-
-- BLOCKER (well-localized, fix pattern known): rg_vit_merge_f32 leaves
-  80% of output unwritten (sentinel cells) at every step size — its
-  rank-2 [40, T] index space does not match the kernel's
-  one-row-block-per-member loop, so 4 of 5 embedding rows are
-  uninitialized memory in vision builds. Every request, text included,
-  returns noise. ~/v5merge.py on one card proves it. Fix = rank-1
-  geometry + u/nb decode (attempt-4 pattern), spelled out in the report.
-  Same-class risk: vit_unfold and vit_smask need coverage probes before
-  trusting any image answer.
-- Server was brought to ready twice on 8 cards; /v1/models reports
-  supports_vision true. Evidence item 4 (Gaudi test) PASSED
-  (/tmp/evidence/gaudi-test-pass.log). Items 1-3 (non-stream answer, SSE,
-  check_server --image) NOT captured. Server stopped; cards idle.
-- Fixed en route: 5 test-only bugs in test_ds41_vision.py; 3 real startup
-  blockers (struct.pack for rg_moe_route_vl_f32, tok never bound for ffn
-  ops, a ty diagnostic in the config loader + a registry test the media
-  flag broke); sync-typhon.sh moved to scripts/ with docs line; ruff/ty/
-  full hardware-free pytest clean on typhon.
-- Worker 6 also needs two rg_eg_gate_f32 call-site fixes in
-  models/gaudi/tests/test_ds41_kernels.py (old kernel signature).
-
----
-
-## 2026-11-18 — Story #2 synthesis: numerics good, evidence pending (synthesis worker)
-
-This entry folds attempts 1 to 4 (raw reports: `reports/story02-attempt{1,2,3,4}.md`. Do not
-redo them). Worker 4 (dispatch ctx_700d55e35f1b) froze at ~73% context. The story #2 work is
-WIP commits `772766a`, `4a36f71`, `eb24ed9`, `11d9187`. Squash them into the story commit when
-the story lands. The tower is numerically correct: the one-block ~15% error is found and fixed
-via rank-1 index spaces (see Resolved claims).
+This entry folds attempts 1 to 5 (raw reports: `reports/story02-attempt{1,2,3,4,5}.md`. Do not
+redo them). Worker 4 (dispatch ctx_700d55e35f1b) froze at ~73% context; worker 5 (dispatch
+ctx_b5298511b583) at ~70%. The story #2 work is WIP commits `772766a`, `4a36f71`, `eb24ed9`,
+`11d9187`, `5b28e03`. Squash them into the story commit when the story lands. Current state:
+the tower numerics are correct, the Gaudi test passes, the server reaches ready on 8 cards,
+and `/v1/models` reports `supports_vision: true`. Every request, text included, returns noise,
+because `rg_vit_merge_f32` leaves 80% of its output unwritten (Open problems 1).
 
 ### Implementation state
 
@@ -59,41 +32,59 @@ via rank-1 index spaces (see Resolved claims).
   as `image_processor.py:132` does, two 64-lane stores per member), vit_zero(_g), moe_route_vl.
   vit_rope3, vit_vqkv and vit_hsum use rank-1 flat index spaces. The kernel decodes
   (h, t) = (u / nhalf, u % nhalf). Rank-2 member chunks can skip cells (Rules learned), and
-  comments in the kernels explain the hazard. Deleted debug dumps vit_dump3/4/b with their
+  comments in the kernels explain the hazard. vit_merge is still rank 2 and loses cells in
+  the production path (Open problems 1). Deleted debug dumps vit_dump3/4/b with their
   glue.cpp geoms, APs, entries. vit_dump.c stays.
 - `synapse/native/glue.cpp`: geometry entries for the vit kernels. geom_vit_rope3 and
   geom_vit_hsum are rank 1: is[0] = 16 * (sz(in qkv, dim1) / 2) and is[0] = (sz(out, 0) / 64)
   * sz(out, 1). smask64 has its own geometry. `geom_vit_smask` rounds the key-block count up
   (at `npad/128` it dropped the last key block when npad % 128 != 0). The `ap_for` entries
   for ap_vit_rope3/ap_vit_vqkv are removed (the compile fix), and the functions stay
-  `[[maybe_unused]]` with a comment why.
+  `[[maybe_unused]]` with a comment why. `geom_vit_merge` is still rank 2 `[out_dim0/128,
+  out_dim1]`; the rank-1 fix waits in Open problems 1.
 - Rust, in `crates/resin-gaudi/src/ds41/mod.rs` and `crates/resin-py/src/gaudi*.rs`: check_plan
   media (≤1 image), set_media/lead() vision side, step-frame transport, follower
   apply_vision, Ds41Fill marker + vmeta table, moe_route_vl bias selection. The vmeta fill
   picks the first image whose span overlaps the step (`start < pos0+real && start+span >
   pos0`), so a span crossing a prefill-chunk boundary still merges, and it zeroes vmeta[4..8].
 - Other edits: ds41 `layers.py` (the merge node needs no params, vit.align/vit.delims bind by
-  name, vit_zero_g zeroes image columns), `model.py`, `native.py`, `runner.py`, `weights.py`
-  (router_bias_vl falls back to router_bias), `eg_gate.c`,
-  `resin/models/deepseek_v41/config.py`, `deploy/models.py` (media flag, flipped in 772766a,
-  verified set at line 296), CHANGELOG.md,
-  `models/gaudi/tests/test_ds41_vision.py` (rewritten). `_weights()` reads shards 1 AND 2,
-  because image_start/newline/end live in shard 2, with @functools.cache. Test 1 binds a
-  pinned 320x224 PNG through `image_processor.load_image` of the checkpoint itself plus torch
-  ViT/Aligner in bf16 against the device aligner rows, bound 0.02 (bf16 noise ~0.004). Test 2
-  (greedy) waits behind `WRIGHT_VISION_E2E`. Never run test 2 on typhon.
+  name, vit_zero_g zeroes image columns; attempt 5 fixed the moe_route_vl param pack there),
+  `model.py` (attempt 5: `ffn` and `dsp_ffn` ops bind `tok`), `native.py`, `runner.py`,
+  `weights.py` (router_bias_vl falls back to router_bias), `eg_gate.c`,
+  `resin/models/deepseek_v41/config.py` (attempt 5: tuples build via
+  `isinstance(value, list)`, behaviour-identical, no `ty` diagnostic), `deploy/models.py`
+  (media flag, flipped in 772766a, verified set at line 296), CHANGELOG.md,
+  `tests/test_deploy_models.py` (attempt 5: modalities follow `spec.media`; story 09
+  mechanism), `models/gaudi/tests/test_ds41_vision.py` (rewritten, then attempt 5 fixed five
+  test-only bugs — see Resolved claims). `_weights()` reads shards 1 AND 2, because
+  image_start/newline/end live in shard 2, with @functools.cache. Test 1 binds a pinned
+  320x224 PNG through `image_processor.load_image` of the checkpoint itself, compares the
+  device aligner rows against a torch ViT/Aligner reference run in f32, bound 0.05; green on
+  typhon. A bf16 reference cannot meet 0.02 (Verified numerics). Test 2 (greedy) waits behind
+  `WRIGHT_VISION_E2E`; it rides the server path and skips. Never run test 2 on typhon.
 - Design: the vision graph runs per image before language prefill. A vmeta table (8 i32) per
   row carries (start_pos, h, w, align base) to the merge kernel. Spans stay intact across
   prefill chunks. Align-region rebinding for multi-image is not built (story 4 path).
-- `sync-typhon.sh` (repo root, untracked) rsyncs to the typhon deploy repo and excludes `.git
-  .venv target *.so`. Keep the `*.so` exclusion: the mac `_resin.abi3.so` would clobber the
-  Linux one and break the venv until maturin rebuilds. Move it to `scripts/` (cleanup, open
-  problem 4).
+- Server startup works end to end: weight load → graph compile → ready, 8 cards, ~21 min,
+  `318 compiled, 0 from the cache` with a fresh RESIN_GAUDI_CACHE. Attempt 5 removed the last
+  three startup blockers (Resolved claims). The remaining failure is Open problem 1.
+- Check-in: `scripts/sync-typhon.sh` (git mv from the repo root, documented in
+  `docs/scripts.md`) rsyncs to the typhon deploy repo and excludes `.git .venv target *.so`.
+  Keep the `*.so` exclusion: the mac `_resin.abi3.so` would clobber the Linux one and break
+  the venv until maturin rebuilds.
+- Local CI: mac `ruff check .` and `ty check` pass. The mac pytest subset cannot import the
+  extension (88 collection errors, identical at HEAD; not a regression). typhon
+  `pytest -q tests`: 1625 passed, 31 skipped; the 3 remaining failures are environment
+  leftovers that CI excludes (test_backend_plans `init=False` dataclass replace, test_demo_ui
+  missing node `crypto`, test_recipe_media_preparation imports the removed
+  resin_models_cuda). cargo clippy/test on typhon: not run (no Rust change in attempt 5);
+  keep it on the cleanup list.
 
 ### Verified numerics
 
-Attempt-4 numbers, all with fresh RESIN_GAUDI_CACHE per run, production graph. They supersede
-every earlier accuracy claim (the attempt-1, -2 and -3 tables are dead, see Resolved claims).
+The attempt-4 tower numbers stand unchanged; attempt 5 touched no numerics path. All with
+fresh RESIN_GAUDI_CACHE per run, production graph. They supersede every earlier accuracy
+claim (the attempt-1, -2 and -3 tables are dead, see Resolved claims).
 
 - `~/vit_bisect.py` 8x8 (npad 64, no mask action), blocks 0/1/2/4/8/16/32 = 6.1e-7 / 3.2e-4 /
   3.9e-4 / 6.6e-4 / 1.1e-3 / 2.7e-3 / 2.3e-3, no NaN.
@@ -107,41 +98,63 @@ every earlier accuracy claim (the attempt-1, -2 and -3 tables are dead, see Reso
   host tensors.
 - After the AP fix every grid compiles (vit_cv: 2x3/3x5/4x4/6x9/8x8/12x12/16x16 at 1 block,
   fresh cache each). Post-fix multi-block numerics exist only for 8x8 and 6x9.
+- Attempt 5: the story's Gaudi test is GREEN on typhon (one card): `1 passed, 1 skipped in
+  25.79 s` (`/tmp/evidence/gaudi-test-pass.log`; the skip is the greedy e2e that rides the
+  server). Device aligner output vs the f32 reference, pinned 320x224 PNG (vit grid 33x47,
+  align 11x16, 176 rows), fresh cache: max 0.0147, mean 3.9e-4, against a 0.05 bound.
+- The bf16 reference is not comparable at 0.02: the same reference in bf16 differs from its
+  own f32 run by 0.053 max (mean 1e-3) at the aligner output, and device-vs-bf16-reference
+  measures 0.047 max. The graph keeps the math in f32; only the attention operands are bf16.
+  Compare in f32 (`~/v5cmp.py`). Attempt 4's 0.1287 failure was this bound, not a tower bug.
+- `/v1/models` reports `supports_vision: true` with `max_context_tokens 131072`
+  (`/tmp/evidence/models.json`). Story 09's mechanism holds.
 
 ### Open problems, ranked
 
-1. Gaudi test fails on two TEST-only bugs, not numerics. (a) The fixture teardown calls
-  `opened.destroy()` and `Device` has no destroy method. Find the close idiom in runtime.py,
-  which other Gaudi tests show. (b) `_Args` needs `dim = 5120`, because `vref.Aligner` reads
-  `args.dim`. Failed-run log: `/tmp/v4test.log` on typhon. After the fixes expect err < 0.02.
-  Never trust a 0.1x failure without re-running `~/vd4.py` first.
-2. Server evidence: four items, none captured. `~/inference/wright-vision/ds4.1/serve.sh`
-  starts 8 cards (~10 min, port 8093, private `cache/`). Items: a non-stream 200 with a sane
-  answer (data-URL PNG "red square, HELLO 42", temperature 0), the same request with
-  `"stream": true` (the SSE stream ends `[DONE]`), `scripts/check_server.py URL --image`, and
-  a passing gaudi test (`DEEPSEEK_V4_CKPT=~/inference/models/DeepSeek-V4.1-Flash-1017
-  RESIN_GAUDI_CACHE=/tmp/vNEW .venv/bin/python -m pytest
-  models/gaudi/tests/test_ds41_vision.py -x -q -s`, one card, ~2 min plus the 32-block
-  compile). Do not rebuild Rust. rsync is enough, because glue and kernels build at runtime
-  keyed by digest.
-3. No test covers the LM-side path: vit_merge (vmeta read, delims mapping), vit_zero_g,
-  moe_route_vl span bias, set_media/check_plan, the engram marker fill.
-4. Cleanup before commit:
-   1. Delete `kernels/vit_dumpb.c` from the typhon deploy repo ONLY. The mac tree is clean.
-      `~/vd4.py` still needs it until the evidence lands. It works through the vit_dump
-      geometry prefix, so no glue entry is needed.
-   2. Move `sync-typhon.sh` to `scripts/` and add a `docs/scripts.md` line.
-   3. Write MODIFICATIONS.md entries for the upstream files
-      (`crates/resin-gaudi/src/ds41/mod.rs`, `crates/resin-py/src/gaudi*.rs`,
-      `deploy/models.py`, CHANGELOG.md). Update CHANGELOG per release convention.
-   4. Run local CI: the pytest subset, ruff, and ty on mac, plus cargo clippy/test on
-      typhon, because mac cannot build resin-py.
-   5. Verify `/v1/models` reports vision (story 09, rides the media flag).
-   6. Kill all wright servers. Check stray python pid 3931471 ownership on typhon.
-5. The rank-2 index-space hazard remains in vit_smask [(npad+127)/128, npad] and vit_unfold
-  [72, nl]. At acceptance-grid sizes the member chunk exceeds the column length, so they
-  overcover only (benign). Tiny align grids (nl = 1..4, npad ≤ 128) can skip cells. Apply the
-  rank-1 conversion if a small-grid test misbehaves. Do this after the evidence lands.
+1. THE BLOCKER: `rg_vit_merge_f32` leaves 80% of its output unwritten (sentinel cells) at
+  every step size, so 4 of 5 embedding rows are uninitialized memory in vision builds. The
+  embedding graph runs the node on every step, so every request, text included, returns
+  noise (wrong first sampled token, random top logprobs; `/tmp/evidence/text-noise.txt`).
+  Repro: `~/v5merge.py` on one card, ~1 min, server stopped (vmeta = (-1, 0, 0, 0, ...), out
+  prefilled with the 0x41414141 sentinel, the node must copy x to out element for element):
+  T=1 2560/5120 unwritten, T=8 37888/40960, T=256 1048576/1310720, T=2048
+  8388608/10485760. Only the 40 row blocks at member-chunk starts execute (8 of 40).
+  Cause: `geom_vit_merge` (`synapse/native/glue.cpp:500`) is rank 2, `is = [out_dim0/128,
+  out_dim1]` = [40, T], while the kernel reads ONE member index for the row block
+  (`128 * off[0]`) and loops columns off[1]..end[1]. Synapse splits a flattened rank-2 space
+  into flat chunks across ~74 members, so a chunk does not map to one row block over a
+  column run. Same class as attempt 4's rope3/vqkv loss (Rules learned), in a kernel never
+  run outside a probe until now. Fix (the proven rank-1 pattern, spelled out in
+  `reports/story02-attempt5.md` Finding 7): glue `is[0] = (sz(out, 0) / 128) * sz(out, 1)`
+  with rank 1, and the kernel decodes `nb = get_dim_size(out, 0) / 128`, `blk = u % nb`,
+  `col = u / nb`, replacing `128 * off[0]` in two places (the oc/ic column start, the
+  delim_row row argument). If `get_dim_size(out, 0)` proves unreliable in-kernel, pass 40 as
+  a node param. Accept: `~/v5merge.py` reports 0 unwritten on every line. This bug slipped
+  because no test covers the LM-side path (vit_merge vmeta read + delims mapping, vit_zero_g,
+  moe_route_vl span bias, set_media/check_plan, the engram marker fill).
+2. The same rank-2 hazard sits in `vit_unfold` [72, nl] and `vit_smask` [(npad+127)/128,
+  npad]. Attempt 4 judged them "overcover only, benign" from sizes alone; vit_merge proves
+  that reading can be wrong. Probe both with a patterned-input coverage probe
+  (`~/cover_probe.py` pattern) before trusting an image answer at a grid the tests have not
+  covered.
+3. `models/gaudi/tests/test_ds41_kernels.py` builds `rg_eg_gate_f32` at two call sites
+  (lines ~534 and ~1315) with the OLD signature (3 tensors + eps). The kernel now takes
+  `tok` and `marker` (`kernels/eg_gate.c`, changed in 772766a). Add the extra tensor and
+  `struct.pack("fi", eps, 0)`, then run the file on typhon (part of the Gaudi test set).
+4. Server evidence items 1-3, none captured (item 4, the Gaudi test, is captured; see
+  Verified numerics). Items: a non-stream 200 whose answer reflects the image (data-URL PNG
+  "red square, HELLO 42", temperature 0), the same request with `"stream": true` (the SSE
+  stream ends `[DONE]`), and `scripts/check_server.py URL --image`. All wait on problem 1.
+  Bring-up and request commands: `reports/story02-attempt5.md` ("Server bring-up, exact
+  commands"). Use a fresh `RESIN_GAUDI_CACHE` every run (the attempt-3 recipe rule). No Rust
+  rebuild is due: rsync is enough, because glue and kernels build at runtime keyed by digest.
+5. Cleanup left: cargo clippy + cargo test on typhon (mac cannot build resin-py), the wiki
+   work-log page, and the story commit with the squashed WIP commits (the coordinator
+   commits, not the workers). Done already: vit_dumpb.c deleted on typhon, `sync-typhon.sh`
+   moved to `scripts/` with the docs line, MODIFICATIONS.md checked (only `deploy/models.py`,
+   `docs/scripts.md` and `resin/models/deepseek_v41/config.py` are upstream files and all
+   three are already listed; the crates files are Wright-only, absent at the fork commit),
+   CHANGELOG.md carries the story's Unreleased entry (772766a), servers killed, cards idle.
 
 ### Rules learned (do not re-derive)
 
@@ -152,10 +165,14 @@ every earlier accuracy claim (the attempt-1, -2 and -3 tables are dead, see Reso
   the column length. A chunk at least as long as the column merely overcovers (duplicate
   identical writes, benign). That is why LM rank-2 geometries ([40, 2048] etc.) and vit_dump
   ([8, 512]) run clean, and why rank-2 vit_rope3/vit_vqkv lost head slots 1..5 at every npad.
-  Prefer rank-1 kernel geometries with the kernel decoding the cell from u.
+  Prefer rank-1 kernel geometries with the kernel decoding the cell from u. vit_merge (rank 2
+  [40, T], run on every step) is the third victim and the first in a production path. Never
+  infer "overcover only" from the sizes — probe coverage.
 - Coverage probing finds that bug cheaply: `~/cover_probe.py NPAD` on typhon (patterned vqkv
   writes, count the cells written per head slot) shows exactly which cells the kernel never
-  processes. Run it at npad 64, 128, 192, 256.
+  processes. Run it at npad 64, 128, 192, 256. A sentinel-prefill probe is the zero-cost
+  variant for copy-style kernels: `~/v5merge.py` preloads 0x41414141 and counts unwritten
+  cells per T.
 - In-kernel off/end dbg stores inside a production-style graph are unreliable: they reported
   off = end = 0 while cells ran. Do not chase them. Use coverage probing.
 - A probe graph with an unused OUTPUT lets the compiler DCE the kernel. Always dump the
@@ -165,7 +182,8 @@ every earlier accuracy claim (the attempt-1, -2 and -3 tables are dead, see Reso
   is `f.reshape(Y, X)`, NOT `reshape(X, Y).T`. sdpa o4 (64, npad, 16, 1) flat memory is
   `f.reshape(HEADS, npad, 64)[h, t, d]` (address d + 64t + 4096h). The c4 (1024, npad*16)
   region is `f.reshape(16, npad, 1024)[h, t, i]`. Probe graphs upload dim0-fastest bytes:
-  host matrix (Y, X) C-order equals device (X, Y).
+  host matrix (Y, X) C-order equals device (X, Y). `d2h`'s shape is an ELEMENT count, not
+  bytes.
 - RESIN_GAUDI_CACHE gotcha: `RecipeCache.compile` keys the recipe file on
   `{graph.name}-{identity[:32]}.recipe`, so a reused cache dir replays a recipe built by an
   EARLIER graph under the current name. Use a fresh cache dir per run (the `cache/` of the
@@ -175,6 +193,20 @@ every earlier accuracy claim (the attempt-1, -2 and -3 tables are dead, see Reso
 - A custom AP entry for rope3/vqkv in glue.cpp `ap_for` fails `synGraphCompile` (status=26) in
   any graph with those nodes, at any size. Keep them out of `ap_for`: the nullptr fall-through
   (allRequired) compiles and is numerically fine. Revisit only for perf.
+- `struct.pack` for a node's params must match the kernel signature exactly, in type AND
+  order: `rg_moe_route_vl_f32` takes (int K, int E, float scale, int marker), so the pack is
+  `struct.pack("<iifi", ...)` (a `<iiif` pack put the float in the int slot and crashed the
+  server at graph compile). A pack mismatch fails AFTER the weight load, where earlier
+  attempts never reached. Audit each story-02 pack against its kernel before a run; attempt 5
+  checked the other eight and they agree.
+- Any kernel that reads the step's token table needs `"tok"` bound in the bind dicts of the
+  ops that run it. `rg_moe_route_vl_f32` lives in the `ffn` and `dsp_ffn` ops, and `model.py`
+  bound tok only for the embedding, Engram and gate graphs — the step died with
+  "ds41_ffn_T1_g8: unbound tok". Extra bind names are harmless: `_op` binds only the names a
+  recipe declares.
+- Evidence lives in `/tmp/evidence/` on typhon (gaudi-test-pass.log, models.json,
+  text-noise.txt). Evidence inputs: `/tmp/hello42.png` (896x448 red square, white "HELLO 42")
+  + `.dataurl`, `/tmp/v5req.json`, `/tmp/v5req_stream.json`, `/tmp/v5evidence.sh`.
 - router_bias_vl exists on 43 of 80 checkpoint layers (Optional per layer,
   `inference/model.py:809,821`). An unconditional read fails the load at layer 0 (weights.py
   falls back to router_bias).
@@ -207,9 +239,13 @@ every earlier accuracy claim (the attempt-1, -2 and -3 tables are dead, see Reso
   prints a graph identity.
 - Probes need `PATH=$HOME/.local/bin:$PATH` (tpc-clang) and a fresh cache dir. Card 0 suffices.
   `pkill -f vit_...` from an ssh command line kills your own shell (match `pgrep -x python`).
+- bf16 numpy bits convert with `torch.from_numpy(v).view(torch.bfloat16)`, never
+  `.astype(np.float32).to(torch.bfloat16)`: the cast reads bf16 bit patterns as integers
+  (0x3DCC became 15820.0, the reference ViT reached 1.8e19).
 - Keep a live handoff file (`reports/story02-attempt<N>.md`) from the start and update it
   whenever you learn something a successor must know. Retire workers BEFORE auto-compaction.
-  A compacted worker degrades and never reports.
+  A compacted worker degrades and never reports (both workers 4 and 5 froze at ~70% context
+  yet left usable reports).
 
 ### Resolved claims (do not rediscover)
 
@@ -240,12 +276,14 @@ every earlier accuracy claim (the attempt-1, -2 and -3 tables are dead, see Reso
   The old successes replayed stale `ds41_vit_4_4_v2-*.recipe` files (cache gotcha above).
 - vit_merge: no-op (read params H/T it never received, so `c < H` with H=0), aligner indexed
   by `t` not the span layout, half-block writes (40 64-lane stores for 5120 rows), and the
-  row loop inside the member index space (40x redundant). Fixed by the vmeta rewrite.
+  row loop inside the member index space (40x redundant). Fixed by the vmeta rewrite. The
+  rank-2 cell loss (Open problems 1) is a SEPARATE, still-open bug in that rewrite.
 - vmeta at prefill-chunk boundaries: fixed by span-overlap selection in ds41/mod.rs.
 - vit_smask dropped the last key block when npad % 128 != 0: fixed by the geometry round-up.
 - router_bias_vl missing on 37 of 80 layers (load crash at layer 0): fixed in weights.py.
 - The MLP region at `n` columns read past tensor ends: fixed to npad (numerics match).
-- Debug kernels vit_dump3/4/b and their glue entries: deleted. vit_dump.c stays (probes).
+- Debug kernels vit_dump3/4/b and their glue entries: deleted (mac). `kernels/vit_dumpb.c` in
+  the typhon deploy repo: deleted (attempt 5); no typhon-only kernel or glue edit remains.
 - The 0.78 / 1.29 / 3.7e-7 contradiction: probe bugs, not device bugs. The 1.29 came from
   probe15 with `MODE="copy"` (identity weights), and the 0.78 from the transposed
   align-region read in vit_bisect (fixed: `ravel()`). prepare_vision/F-order byte-upload:
@@ -255,36 +293,79 @@ every earlier accuracy claim (the attempt-1, -2 and -3 tables are dead, see Reso
   rank-2 claim above explains it. No NaN in 32 blocks.
 - The attempt-1 per-grid table (blocks-0 0.78/0.803 at 4x4/5x5, NaNs), the attempt-2
   4e-4..1.2e-3 table, and the attempt-3 ~0.15 table are all superseded: stale recipes for
-  attempts 1-2, the rank-2 bug for attempt 3. The attempt-4 numbers above are the baseline.
+  attempts 1-2, the rank-2 bug for attempt 3. The attempt-4 numbers above are the baseline
+  (attempt 5 left the numerics unchanged), and the attempt-5 f32 compare adds the test bound.
   Do not reuse any earlier table.
 - probe11 swapped the q/k/v labels. Trust the sdpa and batch_gemm layout lines.
 - Vision weights on every rank are by design (replicated embedding graph), not a bug.
+- The Gaudi test's failures were FIVE test-only bugs, not tower bugs (attempt 5,
+  `models/gaudi/tests/test_ds41_vision.py`): (a) the fixture teardown called
+  `opened.destroy()` — `Device` has `close()`; (b) `_Args` lacked `dim = 5120`, which
+  `vref.Aligner` reads; (c) the reference state dict stripped the `vision.` prefix twice, so
+  `strict=False` accepted loading an empty dict; (d) `torch.from_numpy(v.astype(np.float32))
+  .to(torch.bfloat16)` turned bf16 bits into integers (reference ViT 1.8e19, aligner 5.9e12 —
+  what the assert had been reporting) — fixed with the `.view(torch.bfloat16)` bit
+  reinterpretation; (e) the align-region read passed a BYTE count to `d2h`, whose shape is an
+  ELEMENT count (read 4x the region), and its reshape pair compared two layouts — the
+  (5120, rows) dim0-fastest region reads back as `raw.reshape(rows, LLM)`.
+- The test's 0.02-vs-bf16-reference bound was unreachable, and attempt 4's 0.1287 failure was
+  that bound, not a tower bug (see Verified numerics). The test now asserts the f32 compare
+  at 0.05 and passes on typhon.
+- The last three server startup blockers (attempt 5): (a) `layers.py:543` packed
+  `rg_moe_route_vl_f32` params `<iiif` — the float reached an int slot; fixed to `<iifi`
+  (earlier attempts died in the weight load and never reached the line); (b) `tok` was never
+  bound for the `ffn`/`dsp_ffn` ops, where `rg_moe_route_vl_f32` reads it ("unbound tok");
+  fixed in `model.py` (all other vision-only node inputs audited: bound); (c) `config.py:116`
+  `tuple(value) if name in arrays` was a `ty` diagnostic (`value` narrowed to `Any | bool`) —
+  replaced by `isinstance(value, list)`, behaviour-identical, verified against the pinned
+  checkpoint's config.json. The server path after these: ready with 318 compiled, 0 cached.
+- The media-flag flip broke
+  `tests/test_deploy_models.py::test_model_capabilities_come_from_the_preset_and_its_recipe`,
+  which asserted `not spec.media` for every preset. It now takes the expected modalities from
+  `spec.media` (33 passed). That flag is story 09's mechanism, and
+  `/v1/models supports_vision: true` confirms it on the live server.
+- The three typhon pytest failures other than the registry test are environment leftovers CI
+  excludes: test_backend_plans (`dataclasses.replace` on an `init=False` field), test_demo_ui
+  (node without `crypto`), test_recipe_media_preparation (imports the removed
+  resin_models_cuda). Not story bugs; do not chase.
+- Stray python pid 3931471 on typhon: gone (attempt 5 confirmed no such process).
+- MODIFICATIONS.md needs no new story-02 entries (attempt 5 audit): only
+  `deploy/models.py`, `docs/scripts.md` and `resin/models/deepseek_v41/config.py` came from
+  upstream and all three are already listed. `crates/resin-gaudi/*` and
+  `crates/resin-py/src/gaudi*.rs` are Wright-only files, absent at the fork commit.
 
 ### Typhon state
 
 - Deploy: `~/inference/wright-vision/ds4.1/{serve.sh,serve-stop.sh}` (port 8093, host
   127.0.0.1, `-np 8 -b 2048 --spec-draft-n-max 0`, ctx 131072, alias `ds41-vision`,
   checkpoint `/mnt/inference/models/DeepSeek-V4.1-Flash-1017`, private `cache/`,
-  `serve.log`/`serve.pid`. `$HOME` resolves to `/mnt`). At the attempt-4 freeze: no servers,
-  no long jobs, 8 cards idle at the 768 MiB baseline. Stray python pid 3931471, check
-  ownership at cleanup.
-- `repo/` is the mac tree copied with rsync, with its own `.venv`, PLUS the typhon-only probe
-  kernel `kernels/vit_dumpb.c`. vd4.py needs it. sync overwrote its glue edit, and it works
-  through the vit_dump geometry prefix. Delete it at cleanup. After rust edits rebuild:
-  `cd repo && PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH .venv/bin/maturin develop --uv`.
+  `serve.log`/`serve.pid`. `$HOME` resolves to `/mnt`). Bring-up: `rm -rf` a fresh
+  `RESIN_GAUDI_CACHE` dir and run serve.sh, ~21 min to ready (~62 GiB per card, 52 MiB/s);
+  `./serve-stop.sh` returns the cards to the 768 MiB baseline. At the attempt-5 freeze: no
+  servers, no long jobs, 8 cards idle, no python processes (the stray pid 3931471 is gone).
+- `repo/` is the mac tree copied with rsync, with its own `.venv`. The typhon-only probe
+  kernel `kernels/vit_dumpb.c` is deleted; no typhon-only kernel or glue edit remains. After
+  rust edits rebuild: `cd repo && PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH
+  .venv/bin/maturin develop --uv` (no rebuild is due; attempt 5 changed no Rust).
 - Probe checkpoint: `~/models/DeepSeek-V4.1-Flash`, whose `inference/vision.py` is the torch
   reference. Server bring-up uses `~/inference/models/DeepSeek-V4.1-Flash-1017`.
 - Probes: `~/vit_bisect.py` (multi-block numerics), `~/vd4.py` (dump bisect, NH/NW env,
   default 8x8), `~/cover_probe.py` (vqkv coverage), `~/sdpa_test.py`, `~/vit_cv.py` +
-  `~/vit_cv_run.sh` (compile bisect), `~/ident.py`. Obsolete: `~/vqkv_probe.py`
-  (dbg-instrumented), `~/probe_cv.py` (artifact above), `~/vd.py`, probe4 to probe26,
-  refcmp.py, dissect.py. `~/vit_vqkv.c.bak` is the PRE-FIX kernel. Never copy it over the
-  fixed `kernels/vit_vqkv.c`. Caches: `/tmp/v3*`, `/tmp/v4*`, `/tmp/vc*`, all suspect, so use
-  a fresh dir per run. `$HOME/.cache/resin/gaudi` is the shared kernel cache. Logs:
-  `/tmp/v4test.log` (failed pytest), `/tmp/n4*.log`, `/tmp/cvb*.log`, `/tmp/grid3.log`.
+  `~/vit_cv_run.sh` (compile bisect), `~/ident.py`, `~/v5merge.py` (the Open-problem-1
+  sentinel repro, one card, no weight load), `~/v5cmp.py` (device vs reference, f32 + bf16),
+  `~/v5dbg.py`, `~/v5ref.py`. Obsolete: `~/vqkv_probe.py` (dbg-instrumented), `~/probe_cv.py`
+  (artifact above), `~/vd.py`, probe4 to probe26, refcmp.py, dissect.py. `~/vit_vqkv.c.bak`
+  is the PRE-FIX kernel. Never copy it over the fixed `kernels/vit_vqkv.c`. Caches: `/tmp/v3*`,
+  `/tmp/v4*`, `/tmp/v5*`, `/tmp/vc*`, all suspect, so use a fresh dir per run.
+  `$HOME/.cache/resin/gaudi` is the shared kernel cache. Logs: `/tmp/v4test.log`,
+  `/tmp/v5test*.log`, `/tmp/n4*.log`, `/tmp/cvb*.log`, `/tmp/grid3.log`; evidence:
+  `/tmp/evidence/`.
+- A second server bring-up path, for evidence work: see problem 4 and
+  `reports/story02-attempt5.md`.
 
 ### Standing facts
 
 - Story #1 is done, committed `ba51e63`. Do not redo it. The story 09 `/v1/models` vision
-  reporting rides on the `deploy/models.py` media flag flip. Build on typhon with
+  reporting rides on the `deploy/models.py` media flag flip, and is now verified live
+  (`supports_vision: true`, `/tmp/evidence/models.json`). Build on typhon with
   `scripts/build_gaudi.sh --dev` (commit d434144). Pinned facts: `docs/deepseek-vision-build.md`.
