@@ -36,7 +36,7 @@ Two useful lines: `-c` is checked against nothing (`serving.py:318-322` type onl
 `validate_gaudi_options` never receives `context_length`, `models.py:839-893`), and the
 `vit.vmeta` class of error is provable with no card. It recommends a new story 13, "Vision
 with drafting on", as the owner of the boot matrix, because story 10 is a stub about speed
-and a drafts-0 run never builds a draft program.
+and a drafts-0 run never builds a draft program. Story 13 now exists; it owns that matrix.
 
 Corrections to what the coordinator reported mid-flight. Two claims were wrong and came
 from no worker: a second defect where `_fill` leaves a stale `vit.vmeta` (does not exist,
