@@ -3,6 +3,24 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-19 — Story 04 scope: three sites, not one; server-kill hazard (coordinator)
+
+Worker 10's map report (`reports/story-validation-map.md`, commit `e323a6e`) arrived late
+and independently confirms the `vit_copy` row-0 bug and adds two sites story 04 needs:
+the vmeta fill and `vit_merge.c` merge ONE image per step (ds41/mod.rs:825-847, the
+`break 'image` at the first overlapping span), and `check_plan` (gaudi_ds41.rs:795-808)
+counts media SLOTS not images, so its multi-image refusal is dead code — that is why pass
+1 got a silent wrong answer, not an error.
+
+Hazard found in the same read, outside any story today: a runner error raised AFTER the
+Engine accepts a request is `Error::rejected`, which propagates out of `engine.step` and
+ends the inference actor — the whole server dies (lib.rs:1448, runner.rs:203-211,
+engine.rs:1129-1140, http.rs:856-870). Admission-time refusals are fine (HTTP 400).
+Coordinator verified all four links in source. Surface to the user; no story owns it.
+
+Guidance sent to worker 12 (msg_58dc84bbbeb8): fix all three sites, keep the refusal out
+of the post-accept path, note whether a Rust rebuild lands on the deploy checklist.
+
 ## 2026-11-19 — Validation pass 1 results; story 04 needs a change (coordinator)
 
 Worker 11 (dispatch ctx_335a60a7b67e) verified stories 03-09, 11, 12 against the live
