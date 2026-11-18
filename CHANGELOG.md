@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **DeepSeek-V4.1-Flash answers a question about one image.** The Gaudi runner runs the checkpoint's
+  vision tower (the 32-block ViT and the 3 x 3 aligner) on the cards, and the embedding graph merges
+  the aligner's rows into the prompt. The `deepseek_v41-gaudi2` preset now accepts images, and one
+  `/v1/chat/completions` request can carry one image with its question. Several images in one
+  request come with a later story.
+
 ## 0.3.0 (2026-11-16)
 
 The rates are tok/s. "1 stream" is one request at a time.

@@ -293,7 +293,7 @@ MODEL_SPECS = {
         max_batch_size=64,
         draft_tokens=0,
         prefill_chunk_size=2048,
-        media=False,
+        media=True,
     ),
     # Text only: the GGUF has no Pixtral tower; the tokenizer and chat template come from
     # the official release (its vocabulary equals the GGUF's, id for id).

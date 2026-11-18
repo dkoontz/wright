@@ -56,6 +56,9 @@ class Dims:
     route_scale: float
     ranks: int
     gather_tokens: int = 0
+    vision: bool = False
+    """the checkpoint's vision tower: image-span tokens route with ``ffn.gate.bias_vl``"""
+    image_token_id: int = 0
 
     @classmethod
     def of(cls, cfg, ranks: int, vocab: int) -> Dims:
@@ -76,6 +79,8 @@ class Dims:
             limit=cfg.swiglu_limit,
             route_scale=cfg.routed_scaling_factor,
             ranks=ranks,
+            vision=cfg.vision,
+            image_token_id=max(cfg.image_token_id, 0),
         )
 
     @property
@@ -232,10 +237,42 @@ class LayerGraph(GlmLayerGraph):
 
 
 def embed_graph(device: Device, dims: Dims, tokens: int, vocab: int) -> Graph:
-    """The embedding as 4 identical streams."""
+    """The embedding as 4 identical streams; with a vision tower, image-span columns first take their
+    vectors from the aligner's output (the merge runs before the streams branch)."""
     from resin_models_gaudi.glm5_3_flash.layers import embed_graph as glm_embed
 
-    return glm_embed(device, dims, tokens, vocab)  # type: ignore[arg-type]
+    if not dims.vision:
+        return glm_embed(device, dims, tokens, vocab)  # type: ignore[arg-type]
+    from resin_models_gaudi.deepseek_v41.vision import LLM, MAXLL
+
+    lg = LayerGraph(device, f"embed_T{tokens}", dims, tokens)
+    H, T = dims.hidden, tokens
+    e = lg.tensor((H, T), BF16)
+    lg.node(
+        "gather_fwd_bf16",
+        [lg.input("emb", (H, vocab), BF16), lg.input("tok", (T,), I32)],
+        [e],
+        struct.pack("i", 1),
+    )
+    e32 = lg.tensor((H, T), F32)
+    lg.node("cast_bf16_to_f32", [e], [e32])
+    if dims.vision:  # the image span (if this step has one) takes the aligner's rows
+        merged = lg.tensor((H, T), F32)
+        lg.node(
+            "rg_vit_merge_f32",
+            [e32, lg.input("vit.align", (LLM, MAXLL), F32),
+             lg.input("vit.delims", (3, LLM), BF16), lg.input("vit.vmeta", (8,), I32)],
+            [merged],
+        )
+        e32 = merged
+    rt = lg.tensor((64, T), F32)
+    lg.node(
+        "rg_mhc_post_f32",
+        [lg.input("X", (NS * H, T), F32), lg.view(e32, (H, T, 1)), lg.input("c", (T, 24), F32)],
+        [lg.input("X_out", (NS * H, T), F32), rt],
+        struct.pack("fi", dims.eps, 1),
+    )  # fmt: skip
+    return lg.g
 
 
 def engram_graph(device: Device, dims: Dims, tokens: int, part: str = "") -> Graph:
@@ -249,10 +286,19 @@ def engram_graph(device: Device, dims: Dims, tokens: int, part: str = "") -> Gra
     lg = LayerGraph(device, f"engram_T{T}" + (f"_{part}" if part else ""), d, T)
     if part == "gate":
         C = (NS + 1) * H // d.ranks
-        lg.node(
+        kv = lg.input("eg_kv_all", (C, T, d.ranks), F32)
+        if d.vision:  # an image column takes no Engram part: its value rows go to zero
+            # (the node owns the kv as its output: a node cannot also read it, and the
+            # all-gather that filled it ran in an earlier step of the same program)
+            lg.g.node(
+                "rg_vit_zero_g_f32",
+                [lg.input("tok", (T,), I32)],
+                [kv],
+                struct.pack("i", d.image_token_id),
+            )
+        lg.g.node(
             "rg_eg_gate_g_f32",
-            [lg.input("X", (NS * H, T), F32), lg.input("eg_kv_all", (C, T, d.ranks), F32),
-             lg.input("eg_w", (NS * H,), F32)],
+            [lg.input("X", (NS * H, T), F32), kv, lg.input("eg_w", (NS * H,), F32)],
             [lg.input("X_eg", (NS * H, T), F32)],
             struct.pack("f", d.eps),
         )  # fmt: skip
@@ -264,12 +310,14 @@ def engram_graph(device: Device, dims: Dims, tokens: int, part: str = "") -> Gra
         lg.gemm8(e8, "eg_wkv_r", C, se, out=lg.input("eg_kv", (C, T), F32))
         return lg.g
     kv = lg.gemm8(e8, "eg_wkv", (NS + 1) * H, se)
-    lg.node(
+    # (image columns get no Engram value: rg_eg_gate_f32 masks the value by the token table, since
+    # a node can neither read and write the kv nor own one that another node produced)
+    lg.g.node(
         "rg_eg_gate_f32",
-        [X, kv, lg.input("eg_w", (NS * H,), F32)],
+        [X, kv, lg.input("eg_w", (NS * H,), F32), lg.input("tok", (T,), I32)],
         [lg.input("X_eg", (NS * H, T), F32)],
-        struct.pack("f", d.eps),
-    )
+        struct.pack("fi", d.eps, d.image_token_id if d.vision else 0),
+    )  # fmt: skip
     return lg.g
 
 
@@ -486,12 +534,21 @@ def ffn_graph(device: Device, dims: Dims, tokens: int, paged: bool = False) -> G
         xq, sx = lg.tensor((H, 1, S), F8), lg.tensor((1, T), F32)
         lg.node("rg_ds_xq_lin_f32", [h32], [xq, sx], struct.pack("i", K))
     ids, wts = lg.tensor((64, T), I32), lg.tensor((64, T), F32)
-    lg.node(
-        "rg_moe_route_ssp_f32",
-        [logits, lg.input("router_bias", (E,), F32), lg.meta()],
-        [ids, wts],
-        struct.pack("iif", K, E, d.route_scale),
-    )
+    if d.vision:  # tokens of an image span route with bias_vl (noaux_tc_for_vl)
+        lg.node(
+            "rg_moe_route_vl_f32",
+            [logits, lg.input("router_bias", (E,), F32),
+             lg.input("router_bias_vl", (E,), F32), lg.input("tok", (T,), I32), lg.meta()],
+            [ids, wts],
+            struct.pack("<iiif", K, E, d.route_scale, d.image_token_id),
+        )  # fmt: skip
+    else:
+        lg.node(
+            "rg_moe_route_ssp_f32",
+            [logits, lg.input("router_bias", (E,), F32), lg.meta()],
+            [ids, wts],
+            struct.pack("iif", K, E, d.route_scale),
+        )
     a8, shs = lg.q8p(g13, sin=hs, swiglu=True)
     sh = lg.gemm8(a8, "sh_w2", H)
     if paged:

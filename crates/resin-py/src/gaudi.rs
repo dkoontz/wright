@@ -96,7 +96,7 @@ impl Ds41Fill {
 #[pymethods]
 impl Ds41Fill {
     #[new]
-    #[pyo3(signature = (*, heads, index_heads, sliding_window, layer_rows, owners, pending, pages, kmax, kc, candidate, engram, cs0, cs1, radix_min, prefilter, dense_keys, geometry))]
+    #[pyo3(signature = (*, heads, index_heads, sliding_window, layer_rows, owners, pending, pages, kmax, kc, candidate, engram, cs0, cs1, radix_min, prefilter, dense_keys, geometry, marker = 0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         heads: i64,
@@ -116,6 +116,7 @@ impl Ds41Fill {
         prefilter: (i64, i64),
         dense_keys: i64,
         geometry: (i64, i64, i64, i64, i64, i64),
+        marker: i64,
     ) -> PyResult<Self> {
         // the cache geometry the Python side uses: (page tokens, history tokens, page rows, index rows, index
         // keys, pending slots)
@@ -190,10 +191,18 @@ impl Ds41Fill {
                 prefilter_blocks: prefilter.0,
                 prefilter_min: prefilter.1,
                 dense_keys,
+                marker,
+                media: Vec::new(),
             },
             shapes: HashMap::new(),
             cs: [cs0.unbind(), cs1.unbind()],
         })
+    }
+
+    /// The media of the plan about to be filled: each image's prompt position, aligned height and
+    /// width, and first aligner row (empty: a text plan).
+    fn set_media(&mut self, images: Vec<(i64, i64, i64, i64)>) {
+        self.model.media = images;
     }
 
     /// Byte offsets of a shape's tables: a dict of the `Tables` fields.
@@ -210,6 +219,8 @@ impl Ds41Fill {
             cslots: item::<Option<(usize, usize)>>(layout, "cslots")?.map(Into::into),
             cmp_lat: item(layout, "cmp_lat")?,
             draft: item(layout, "draft")?,
+            vmeta: item::<Option<usize>>(layout, "vmeta")?
+                .map_or(usize::MAX, |v| v as usize),
             ix_slots: item(layout, "ix_slots")?,
             nbytes: item(layout, "nbytes")?,
             zero: item(layout, "zero")?,

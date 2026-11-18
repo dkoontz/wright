@@ -60,6 +60,8 @@ class DeepSeekV41Config:
     num_nextn_predict_layers: int
     dspark_n_routed_experts: int
     dspark_num_experts_per_tok: int
+    vision: bool = False
+    image_token_id: int = -1
 
     @classmethod
     def from_hugging_face(cls, values: dict[str, Any]) -> Self:
@@ -103,6 +105,10 @@ class DeepSeekV41Config:
         for name in cls.__dataclass_fields__:
             if name == "expert_dtype":
                 value = quant["expert_dtype"]
+            elif name == "vision":
+                value = "vision_config" in values
+            elif name == "image_token_id":
+                value = values.get("image_token_id", -1)
             elif name in scaled:
                 value = scaled[name]
             else:
@@ -110,6 +116,8 @@ class DeepSeekV41Config:
             data[name] = tuple(value) if name in arrays else value
         config = cls(**data)
         config.validate()
+        if config.vision and (config.image_token_id < 0 or values["vision_config"].get("model_type") != "deepseek_v41_vision"):
+            raise ValueError("a vision checkpoint needs vision_config.model_type and image_token_id")  # fmt: skip
         return config
 
     def validate(self) -> None:

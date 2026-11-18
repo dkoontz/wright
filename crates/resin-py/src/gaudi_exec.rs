@@ -483,7 +483,7 @@ pub(crate) fn prompt_columns(
     }
 }
 
-pub(crate) const STEP_HEAD: usize = 16;
+pub(crate) const STEP_HEAD: usize = 20;
 /// The start of the error that a gate gives when another rank failed.
 pub(crate) const RANK_FAILED: &str = "a rank failed: ";
 pub(crate) const SAMPLE_BYTES: usize = 56;
@@ -498,6 +498,7 @@ pub(crate) fn encode_step(
     fixed: Option<usize>,
     plan: Option<&BatchPlan>,
     ids: &[u64],
+    vision: Option<(Vec<(i64, i64, i64, i64)>, Vec<u8>)>,
 ) -> PyResult<Vec<u8>> {
     let fixed = match fixed {
         None => 0,
@@ -514,8 +515,11 @@ pub(crate) fn encode_step(
     };
     let rows = plan.map_or(0, |p| p.sampling_params.len());
     let mut out = Vec::with_capacity(STEP_HEAD + wire.len() + rows * SAMPLE_BYTES + 8 * ids.len());
+    let vision_len = vision.as_ref().map_or(0, |(media, align)| {
+        16 + 32 * media.len() + align.len()
+    });
     out.extend_from_slice(&[op, u8::from(continues), u8::from(speculating), fixed]);
-    for value in [rows as u32, wire.len() as u32, ids.len() as u32] {
+    for value in [rows as u32, wire.len() as u32, ids.len() as u32, vision_len as u32] {
         out.extend_from_slice(&value.to_le_bytes());
     }
     out.extend_from_slice(&wire);
@@ -540,6 +544,16 @@ pub(crate) fn encode_step(
     for id in ids {
         out.extend_from_slice(&id.to_le_bytes());
     }
+    if let Some((media, align)) = vision {
+        out.extend_from_slice(&(media.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(align.len() as u32).to_le_bytes());
+        for (start, h, w, base) in media {
+            for value in [start, h, w, base] {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&align);
+    }
     Ok(out)
 }
 
@@ -552,6 +566,9 @@ pub(crate) struct StepFrame {
     pub(crate) fixed: Option<usize>,
     pub(crate) plan: Option<BatchPlan>,
     pub(crate) ids: Vec<u64>,
+    /// a vision step the followers must replay: each image's (position, aligned height and width,
+    /// first aligner row), and the driver's aligner rows (the tower runs on the driver alone)
+    pub(crate) vision: Option<(Vec<(i64, i64, i64, i64)>, Vec<u8>)>,
 }
 
 pub(crate) fn decode_step(bytes: &[u8]) -> PyResult<StepFrame> {
@@ -561,8 +578,8 @@ pub(crate) fn decode_step(bytes: &[u8]) -> PyResult<StepFrame> {
     }
     let word =
         |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes")) as usize;
-    let (rows, wire, ids) = (word(4), word(8), word(12));
-    if bytes.len() != STEP_HEAD + wire + rows * SAMPLE_BYTES + 8 * ids {
+    let (rows, wire, ids, vis) = (word(4), word(8), word(12), word(16));
+    if bytes.len() != STEP_HEAD + wire + rows * SAMPLE_BYTES + 8 * ids + vis {
         return Err(bad());
     }
     let mut at = STEP_HEAD + wire;
@@ -592,7 +609,7 @@ pub(crate) fn decode_step(bytes: &[u8]) -> PyResult<StepFrame> {
     } else {
         None
     };
-    let ids = (0..ids)
+    let ids: Vec<u64> = (0..ids)
         .map(|i| {
             u64::from_le_bytes(
                 bytes[at + 8 * i..at + 8 * i + 8]
@@ -601,6 +618,29 @@ pub(crate) fn decode_step(bytes: &[u8]) -> PyResult<StepFrame> {
             )
         })
         .collect();
+    let mut vision = None;
+    if vis > 0 {
+        let at = STEP_HEAD + wire + rows * SAMPLE_BYTES + 8 * ids.len();
+        let word64 =
+            |at: usize| i64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+        let (n, len) = (word(at), word(at + 4));
+        if vis != 16 + 32 * n + len || n > 4096 {
+            return Err(bad());
+        }
+        vision = Some((
+            (0..n)
+                .map(|i| {
+                    (
+                        word64(at + 16 + 32 * i),
+                        word64(at + 24 + 32 * i),
+                        word64(at + 32 + 32 * i),
+                        word64(at + 40 + 32 * i),
+                    )
+                })
+                .collect(),
+            bytes[at + 16 + 32 * n..].to_vec(),
+        ));
+    }
     Ok(StepFrame {
         op: bytes[0],
         continues: bytes[1] != 0,
@@ -608,6 +648,7 @@ pub(crate) fn decode_step(bytes: &[u8]) -> PyResult<StepFrame> {
         fixed: bytes[3].checked_sub(1).map(usize::from),
         plan,
         ids,
+        vision,
     })
 }
 
@@ -731,7 +772,7 @@ mod tests {
             prompt_top_logprobs: 2,
             ..crate::SamplingParams::default()
         }];
-        let bytes = encode_step(OP_ENQUEUE, true, true, Some(0), Some(&plan), &[]).unwrap();
+        let bytes = encode_step(OP_ENQUEUE, true, true, Some(0), Some(&plan), &[], None).unwrap();
         let frame = decode_step(&bytes).unwrap();
         assert_eq!(
             (frame.op, frame.continues, frame.speculating, frame.fixed),
@@ -764,14 +805,14 @@ mod tests {
         // no top-k
         plan.sampling_params[0].top_k = None;
         let frame =
-            decode_step(&encode_step(OP_FORWARD, false, false, Some(7), Some(&plan), &[]).unwrap())
+            decode_step(&encode_step(OP_FORWARD, false, false, Some(7), Some(&plan), &[], None).unwrap())
                 .unwrap();
         assert_eq!(frame.fixed, Some(7));
         assert_eq!(frame.plan.unwrap().sampling_params[0].top_k, None);
-        assert!(encode_step(OP_FORWARD, false, false, Some(255), Some(&plan), &[]).is_err());
+        assert!(encode_step(OP_FORWARD, false, false, Some(255), Some(&plan), &[], None).is_err());
         // a release: ids, no plan
         let frame =
-            decode_step(&encode_step(OP_RELEASE, false, false, None, None, &[4, 1 << 40]).unwrap())
+            decode_step(&encode_step(OP_RELEASE, false, false, None, None, &[4, 1 << 40], None).unwrap())
                 .unwrap();
         assert_eq!(
             (frame.op, frame.ids, frame.fixed),

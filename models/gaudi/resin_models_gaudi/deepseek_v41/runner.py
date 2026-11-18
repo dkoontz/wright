@@ -224,7 +224,9 @@ class DeepSeekV41GaudiRunner:
         # the native executor (deepseek_v41.native) runs every step: the Engine calls its forward, enqueue and
         # release
         self.executor = build_executor(self)
-        self.forward = self.executor.forward
+        self.forward = (
+            self._forward_vision if self.model.cfg.vision else self.executor.forward
+        )
         self.enqueue = self.executor.enqueue
         self.release = self.executor.release
         self.metrics_snapshot = self.executor.metrics_snapshot  # the Engine's metrics, no Python
@@ -291,6 +293,20 @@ class DeepSeekV41GaudiRunner:
     def compiles_after_start(self) -> int:
         return self.device.compile_count - self.compiles_at_start
 
+
+    def _forward_vision(self, plan):
+        # A vision plan's step: every rank runs the tower on the plan's images (each computes the
+        # same aligner rows, so nothing is exchanged), tells the fill where the spans are, and
+        # hands the plan to the native executor (which refuses media it was not told about).
+        if any(image is not None for image in plan.media):
+            for item in plan.media:
+                for image in () if item is None else item.images:
+                    self.model.vision.forward(image)
+            meta = self.model.vision.meta(plan.media)
+            self.executor.set_media(meta, self.model.vision.snapshot(meta))
+        else:
+            self.executor.set_media([])
+        return self.executor.forward(plan)
 
     def enqueue_distributed(self, plan, context, *, prepared=None, feedback=None):
         """``enqueue`` on every rank of the replica (tensor parallel: the same plan)"""

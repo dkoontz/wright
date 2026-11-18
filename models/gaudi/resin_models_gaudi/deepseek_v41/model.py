@@ -42,6 +42,7 @@ from resin_models_gaudi.deepseek_v41.cache import (
     CacheGeometry,
 )
 from resin_models_gaudi.deepseek_v41.rope import cs_table, layer_frequencies
+from resin_models_gaudi.deepseek_v41.vision import VisionTower, prepare_vision
 from resin_models_gaudi.deepseek_v41.weights import (
     RankSlices,
     engram_hash_tables,
@@ -221,6 +222,8 @@ class _Tables:
 
         add("tok", i32, T)
         add("meta", i32, 4)
+        if model.cfg.vision:
+            add("vit.vmeta", i32, 8)  # the merge's span start, grid and aligner row base
         for k in ("cs0", "cs0_inv", "cs1", "cs1_inv"):
             add(k, f32, T, 128)
         add("cs_g2", f32, shape.groups2, 128)
@@ -457,6 +460,7 @@ class DeepSeekV41Gaudi:
             f"ds41: cache {capacity} slabs, {self.arena_blocks / 1024 * 0.5:.1f} GiB per card"
         )
         self.tables = {s: _Tables(s, self) for s in self.shapes}
+        self.vision = VisionTower(self) if self.cfg.vision else None
         size = max(t.nbytes for t in self.tables.values())
         self.table = self._malloc(size)
         self._layer_rows = np.array(
@@ -575,6 +579,8 @@ class DeepSeekV41Gaudi:
         def put(prefix: str, parts: dict[str, np.ndarray]) -> None:
             loader.load((prefix + name, a, "plain") for name, a in parts.items())
 
+        if cfg.vision:
+            put("vit.", prepare_vision(src))
         put(
             "",
             {
@@ -972,7 +978,15 @@ class DeepSeekV41Gaudi:
             "cmp_state": self.state,
         }
         prog.embed = self._op(
-            self.r["embed", s], None, {**head, "X": x[1], "c": c[1], "X_out": x[0]}
+            self.r["embed", s],
+            None,
+            {
+                **head,
+                "X": x[1],
+                "c": c[1],
+                "X_out": x[0],
+                **({"vit.vmeta": t("vit.vmeta")} if self.cfg.vision else {}),
+            },
         )
         cur, cin, pin = (
             0,
@@ -1027,12 +1041,14 @@ class DeepSeekV41Gaudi:
                         "X_out": x[other],
                         "X_eg": x[2],
                         "eg_kv": self.io["eg_kv"],
+                        "tok": t("tok"),
                     },
                 )
                 if self.eg_sharded(s):
                     ops["eg_gate"] = self._op(
                         self.r["eg_gate", s], layer,
-                        {"X": x[other], "X_eg": x[2], "eg_kv_all": self.io["eg_kv_all"]},
+                        {"X": x[other], "X_eg": x[2], "eg_kv_all": self.io["eg_kv_all"],
+                         **({"tok": t("tok")} if cfg.vision else {})},
                     )  # fmt: skip
                 cur = 2
                 attn_io = {"X": x[cur], "c": cin}
@@ -1447,6 +1463,7 @@ class DeepSeekV41Gaudi:
             prefilter=(PREFILTER_BLOCKS, PREFILTER_MIN),
             dense_keys=DENSE_KEYS,
             geometry=(PAGE_TOKENS, HISTORY_TOKENS, PAGE_ROWS, INDEX_ROWS, INDEX_KEYS, PENDING_SLOTS),
+            marker=cfg.image_token_id if cfg.vision else 0,
         )
         for s, tb in self.tables.items():
             off = tb.off
@@ -1476,6 +1493,7 @@ class DeepSeekV41Gaudi:
                     "nbytes": tb.nbytes,
                     "zero": [(int(a), int(b)) for a, b in tb.zero],
                     "tok": off["tok"],
+                    "vmeta": off.get("vit.vmeta"),
                     "meta": off["meta"],
                     "cs": (off["cs0"], off["cs1"]),
                     "cs_inv": (off["cs0_inv"], off["cs1_inv"]),

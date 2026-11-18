@@ -1,0 +1,259 @@
+"""DeepSeek-V4.1's vision tower on Gaudi: the 32-block ViT and the aligner MLP.
+
+One program per image grid (n_h, n_w). It reads the patches uploaded as (588, n) f32 (the payload's
+[n, 3, 14, 14] array's rows), the grid's 2D RoPE tables cs and sn as (64, n) f32, and writes the
+aligner's (5120, nllm_h * nllm_w) f32 rows into a fixed device region; the language model's embedding
+graph merges those rows into the token embeddings (``rg_vit_merge_f32``). The reference is
+inference/vision.py in the checkpoint; this port keeps the math in f32 throughout (the reference's
+bf16 casts only round what these kernels compute exactly).
+
+Synapse tensors are declared fastest-dimension-first, so a Linear's device array is the checkpoint's
+own array (the graph declares it transposed), except aligner w1, whose columns follow the merge
+kernel's row order (see ``prepare_vision``)."""
+
+from __future__ import annotations
+
+import struct
+
+import numpy as np
+
+from resin_models_gaudi.synapse.graph import Graph
+from resin_models_gaudi.synapse.runtime import BF16, F32, I32
+
+# the checkpoint's vision_config, checked by the loader
+DIM, HEADS, HDIM, INTER, BLOCKS = 1024, 16, 64, 2816, 32
+PATCH, THETA, RATIO = 14, 10000.0, 3
+KPATCH = 3 * PATCH * PATCH  # 588
+LLM = DIM * 5  # the language model's hidden size, 5120
+MAXN = 9216  # 9 * the 1024 language tokens one image takes
+MAXLL = 1024  # max_image_tokens
+TMAX = 2048  # the language model's prefill chunk (the merge's column bound)
+ALIGN_BYTES = LLM * MAXLL * 4  # the aligner region, bytes
+EPS = 1e-6
+
+GEMM_NT = struct.pack("??", False, True)  # y(M, N) = x(K, N) . w(K, M)^T
+
+
+def sdpa_stats(scale: float = HDIM**-0.5, mode: int = 0) -> bytes:
+    """The ``sdpa_recomp_fwd_bf16`` params: recomputed statistics, no mask, no cache."""
+    return struct.pack("<f?3xfI?3x?3xi", scale, False, 0.0, 0, True, False, mode)
+
+
+def align_grid(n: int) -> int:
+    return -(-n // RATIO)
+
+
+def cos_sin(n_h: int, n_w: int) -> np.ndarray:
+    """The (n, 128) sin/cos table the rope kernel reads: ``cs`` is [c32, c32] and ``sn`` is
+    [-s32, s32], where the 32 values per half are the height's 16 frequencies followed by the
+    width's 16 (the reference's get_vision_cos_sin with rope_dim = 32; the negated first half turns
+    the kernel's x * cos + swap(x) * sin into the reference's x1 * cos - x2 * sin)."""
+    inv = 1.0 / THETA ** (np.arange(0, HDIM // 2, 2, dtype=np.float32) / (HDIM // 2))
+    h = np.repeat(np.arange(n_h, dtype=np.float32), n_w)
+    w = np.tile(np.arange(n_w, dtype=np.float32), n_h)
+    f = np.concatenate([h[:, None] * inv, w[:, None] * inv], 1)  # (n, 32)
+    c, s = np.cos(f), np.sin(f)
+    return np.ascontiguousarray(
+        np.concatenate([np.concatenate([c, c], 1), np.concatenate([-s, s], 1)], 1)
+    )
+
+
+def program_name(n_h: int, n_w: int) -> str:
+    return f"ds41_vit_{n_h}_{n_w}_v2"
+
+
+def build_graph(device, n_h: int, n_w: int) -> Graph:
+    """One image's whole tower: the patch GEMM, 32 blocks, the final RMSNorm, the 3 x 3 merge and
+    the aligner's two GEMMs. ``vit.align`` is the persistent region the language model reads."""
+    n, nl = n_h * n_w, align_grid(n_h) * align_grid(n_w)
+    # sdpa, the batch GEMM and the pair stores all want whole 64-column blocks; the padding
+    # columns carry the patch bias (a finite qkv with cos 1, sin 0) and their results go unread.
+    npad = -(-n // 64) * 64
+    g = Graph(device, program_name(n_h, n_w))
+    w: dict[str, object] = {}  # the graph's persistent inputs, by short name
+
+    def weight(name: str, shape: tuple[int, ...]):
+        if name not in w:
+            w[name] = g.input(f"vit.{name}", shape, F32)
+        return w[name]
+
+    def gemm(x, k: int, name: str, m: int, bias: str | None = None, out=None):
+        y = out if out is not None else g.tensor((m, x.shape[1]), F32)
+        ins = [x, weight(name, (k, m))]
+        if bias is not None:
+            ins.append(weight(f"{name}.b", (m,)))
+        g.node("gemm", ins, [y], GEMM_NT)
+        return y
+
+    def norm(t, name: str):
+        y = g.tensor((DIM, t.shape[1]), F32)
+        g.node(
+            "rg_ml4_norm_f32",
+            [t, weight(name, (DIM,)), weight("norm", (DIM,))],
+            [y],
+            struct.pack("fi", EPS, 0),
+        )  # fmt: skip
+        return y
+
+    patches = g.input("vit.patches", (KPATCH, npad), F32)
+    cs, sn = g.input("vit.cs", (HDIM, npad), F32), g.input("vit.sn", (HDIM, npad), F32)
+    align = g.input("vit.align", (LLM, MAXLL), F32)
+    x = gemm(patches, KPATCH, "wpe", DIM, "wpe")
+    heads = (HDIM, npad, HEADS, 1)
+    for i in range(BLOCKS):
+        p = f"b{i}."
+        qkv = gemm(norm(x, p + "n1"), DIM, p + "wqkv", 3 * DIM, f"{p}wqkv")
+        q, k, v = (g.tensor(heads, BF16) for _ in range(3))
+        g.node("rg_vit_rope3_f32", [qkv, cs, sn], [q, k, v], struct.pack("i", HEADS))
+        o4 = g.tensor((HDIM, npad, HEADS, 1), F32)
+        mx, li = g.tensor((1, npad, HEADS, 1), F32), g.tensor((1, npad, HEADS, 1), I32)
+        g.node("sdpa_recomp_fwd_bf16", [q, k, v], [o4, mx, li], sdpa_stats())
+        # sdpa's output is slot-major (dim, token, head), so wo runs per head: one batch GEMM
+        # over the head slots (the weight's columns permuted at load) and a sum over them.
+        o3 = g.tensor((HDIM, npad, HEADS), F32)
+        g.node("reshape", [o4], [o3])
+        c4 = g.tensor((DIM, npad, HEADS), F32)
+        g.node("batch_gemm", [o3, weight(p + "wo4", (HDIM, DIM, HEADS))], [c4], GEMM_NT)
+        att = g.tensor((DIM, npad), F32)
+        g.node("rg_vit_hsum_f32", [c4, weight(p + "wo.b", (DIM,))], [att])
+        x1 = g.tensor((DIM, npad), F32)
+        g.node(
+            "rg_add_rms_f32",
+            [x, att, weight(p + "n1", (DIM,))],
+            [x1, g.tensor((DIM, npad), BF16)],
+            struct.pack("fi", EPS, 1),
+        )  # fmt: skip
+        mlp = gemm(norm(x1, p + "n2"), DIM, p + "w1", 2 * INTER)
+        u = g.tensor((INTER, n), F32)
+        g.node("rg_vit_swiglu32_f32", [mlp], [u])
+        mlp_out = gemm(u, INTER, p + "w2", DIM)
+        x = g.tensor((DIM, npad), F32)
+        g.node(
+            "rg_add_rms_f32",
+            [x1, mlp_out, weight(p + "n1", (DIM,))],
+            [x, g.tensor((DIM, npad), BF16)],
+            struct.pack("fi", EPS, 1),
+        )  # fmt: skip
+    h = norm(x, "norm")
+    merged = g.tensor((9 * DIM, nl), F32)
+    g.node("rg_vit_unfold_f32", [h], [merged], struct.pack("iii", n_h, n_w, align_grid(n_w)))  # fmt: skip
+    a = gemm(merged, 9 * DIM, "al.w1", LLM, "al.w1")
+    a1 = g.tensor((LLM, nl), F32)
+    g.node("rg_vit_gelu_f32", [a], [a1])
+    # a GEMM cannot write a persistent tensor, so the rows land in the shared region by copy
+    a2 = g.tensor((LLM, nl), F32)
+    g.node("gemm", [a1, weight("al.w2", (LLM, LLM)), weight("al.w2.b", (LLM,))], [a2], GEMM_NT)
+    g.node("rg_vit_copy_f32", [a2], [align])
+    return g
+
+
+def prepare_vision(src) -> dict[str, np.ndarray]:
+    """The tower's device tensors by the graphs' input names (the ``vit.`` prefix added by the
+    loader), all f32. Aligner w1's columns move to the merge kernel's row order: slot c + 1024 * e
+    of a block holds channel c of its grid position e, the reference's f = 9 * c + e."""
+    from resin_models_gaudi.loading.convert import bf16_to_f32
+
+    out: dict[str, np.ndarray] = {}
+
+    def f32(name: str) -> np.ndarray:
+        return bf16_to_f32(src.read(name))
+
+    out["wpe"] = f32("vision.patch_embed.proj.weight")
+    out["wpe.b"] = f32("vision.patch_embed.proj.bias")
+    for i in range(BLOCKS):
+        p = f"vision.blocks.{i}."
+        for name, key in (
+            ("wqkv", "attn.wqkv.weight"),
+            ("wqkv.b", "attn.wqkv.bias"),
+            ("wo.b", "attn.wo.bias"),
+            ("n1", "norm1.weight"),
+            ("n2", "norm2.weight"),
+            ("w1", "mlp.w1.weight"),
+            ("w2", "mlp.w2.weight"),
+        ):
+            out[f"b{i}.{name}"] = f32(p + key)
+        # wo's columns go to the batch GEMM's slot order: element (e, m, h) at e + 64 * (m + 1024 * h)
+        wo = f32(p + "attn.wo.weight")
+        out[f"b{i}.wo4"] = np.ascontiguousarray(wo.reshape(DIM, HEADS, HDIM).transpose(1, 0, 2))
+    w1 = f32("aligner.w1.weight").reshape(-1, DIM, 9)  # (M, c, e) with f = 9 * c + e
+    out["al.w1"] = np.ascontiguousarray(w1.transpose(0, 2, 1)).reshape(w1.shape[0], 9 * DIM)
+    out["al.w1.b"] = f32("aligner.w1.bias")
+    out["al.w2"] = f32("aligner.w2.weight")
+    out["al.w2.b"] = f32("aligner.w2.bias")
+    out["norm"] = f32("vision.norm.weight")
+    out["delims"] = np.stack(
+        [src.read(f"image_{k}") for k in ("start", "newline", "end")]
+    )  # (3, 5120) bf16: the merge's delimiter slots
+    return out
+
+
+class VisionTower:
+    """The compiled vision programs of one rank. ``forward`` runs one image and leaves its aligner
+    rows in the device region the embedding graph merges."""
+
+    def __init__(self, model) -> None:
+        self.model = model
+        self.programs: dict[tuple[int, int], object] = {}
+        d = model.device
+        self.cs = model._malloc(HDIM * MAXN * 4)
+        self.sn = model._malloc(HDIM * MAXN * 4)
+        self.patches = model._malloc(KPATCH * 4 * MAXN)
+        self.align = model._malloc(LLM * 4 * MAXLL)
+        d.memset32(self.align, 0, LLM * MAXLL)
+        model.w.update(
+            {"vit.cs": self.cs, "vit.sn": self.sn, "vit.patches": self.patches, "vit.align": self.align}
+        )  # fmt: skip
+
+    def _program(self, n_h: int, n_w: int):
+        key = (n_h, n_w)
+        prog = self.programs.get(key)
+        if prog is None:
+            self.model.log(f"ds41 vision: compiling the {n_h}x{n_w} tower")
+            prog = self.model.recipes.compile(build_graph(self.model.device, n_h, n_w))
+            prog.bind_all({k: self.model.w[k] for k in prog.persistent})
+            self.programs[key] = prog
+        return prog
+
+    def forward(self, image) -> None:
+        """Run one ``DeepSeekV41Image`` into the aligner region."""
+        d = self.model.device
+        n_h, n_w = image.n_vit_h, image.n_vit_w
+        n = n_h * n_w
+        if n > MAXN:
+            raise ValueError(f"an {n_h}x{n_w} grid takes more than {MAXN} vision tokens")
+        self._program(n_h, n_w)
+        npad = -(-n // 64) * 64
+        tab = cos_sin(n_h, n_w)
+        # the uploads are the numpy views of the region memory: (n, 64) is the (64, n) column-major
+        cbuf = np.ones((npad, HDIM), np.float32)
+        sbuf = np.zeros((npad, HDIM), np.float32)
+        cbuf[:n], sbuf[:n] = tab[:, :HDIM], tab[:, HDIM:]
+        pbuf = np.zeros((npad, KPATCH), np.float32)
+        pbuf[:n] = image.patches.reshape(n, KPATCH)
+        d.h2d(self.cs, cbuf)
+        d.h2d(self.sn, sbuf)
+        d.h2d(self.patches, pbuf)
+        self.programs[(n_h, n_w)].launch()
+        d.sync()
+
+    def snapshot(self, meta) -> np.ndarray | None:
+        """The aligner rows the images of ``meta`` fill, raw bytes (for the step frame)."""
+        rows = max((base + h * w for _, h, w, base in meta), default=0)
+        return (
+            self.model.device.d2h(self.align, (LLM * rows * 4,), np.uint8)
+            if rows
+            else None
+        )  # fmt: skip
+
+    def meta(self, media) -> list[tuple[int, int, int, int]]:
+        """The fill's media rows: each image's prompt position, aligned height and width, and first
+        aligner row, in prompt order (``media``: a plan's ``media`` list)."""
+        base, out = 0, []
+        for item in media:
+            if item is None:
+                continue
+            for image in item.images:
+                h, w = align_grid(image.n_vit_h), align_grid(image.n_vit_w)
+                out.append((image.start, h, w, base))
+                base += h * w
+        return out

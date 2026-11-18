@@ -464,9 +464,52 @@ static GeomFn geom_fnext(const char* n) {
     return nullptr;
 }
 
+// vit_rope3: a token pair of one of the 48 head tensors of q|k|v per member
+static bool geom_vit_rope3(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = (sz(p, true, 0, 1) + 1) / 2; is[1] = 3 * sz(p, true, 0, 2); *rank = 2; return true;
+}
+// vit_zero_g: a token column (input 0 is the token table; the output is the gathered values)
+static bool geom_vit_zero(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = sz(p, false, 0, 0); is[1] = 1; *rank = 2; return true;
+}
+// moe_route_vl: a token column
+static bool geom_moe_route_vl(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = sz(p, true, 0, 1); is[1] = 1; *rank = 2; return true;
+}
+// vit_unfold: a 128-column block of the aligned GEMM operand of a block position
+static bool geom_vit_unfold(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = sz(p, true, 0, 0) / 128; is[1] = sz(p, true, 0, 1); *rank = 2; return true;
+}
+// vit_copy: a 128-row block of one aligner column (the source GEMM tensor's column count)
+static bool geom_vit_copy(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = 40; is[1] = sz(p, false, 0, 1); *rank = 2; return true;
+}
+// vit_dump: like vit_copy but with the row count from the output (any multiple of 128)
+static bool geom_vit_dump(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = sz(p, false, 0, 0) / 128; is[1] = sz(p, false, 0, 1); *rank = 2; return true;
+}
+// vit_hsum: a 64-row block of one batch-gemm column (the head partials of the output projection)
+static bool geom_vit_hsum(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = sz(p, false, 0, 0) / 64; is[1] = sz(p, false, 0, 1); *rank = 2; return true;
+}
+// vit_merge: a 128-row block of a step column (span columns come from the aligner)
+static bool geom_vit_merge(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
+    is[0] = sz(p, true, 0, 0) / 128; is[1] = sz(p, true, 0, 1); *rank = 2; return true;
+}
 static GeomFn geom_for(const char* n) {
     auto is = [&](const char* pre) { return strncmp(n, pre, strlen(pre)) == 0; };
     if (is("spec_fix")) return geom_one;
+    if (is("vit_norm")) return geom_columns;
+    if (is("vit_gelu")) return geom_elem;
+    if (is("vit_swiglu32")) return geom_elem64;
+    if (is("vit_rope3")) return geom_vit_rope3;
+    if (is("vit_unfold")) return geom_vit_unfold;
+    if (is("vit_merge")) return geom_vit_merge;
+    if (is("vit_copy")) return geom_vit_copy;
+    if (is("vit_dump")) return geom_vit_dump;
+    if (is("vit_hsum")) return geom_vit_hsum;
+    if (is("moe_route_vl")) return geom_moe_route_vl;
+    if (is("vit_zero")) return geom_vit_zero;
     if (is("attn_slot_p1") || is("attn_slot_pc1") || is("attn_slot_pd1"))
         return geom_slot_p1;  // (prefix: before attn_slot_p)
     if (GeomFn g = geom_glm(n)) return g;

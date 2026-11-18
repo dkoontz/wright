@@ -141,6 +141,17 @@ def build_executor(runner):
     layout = runner.cache_layout
     per = g.slab_rows // g.window_block_rows
     assert layout.groups[WINDOW_GROUP].blocks_per_slab == per
+    vision = None
+    if m.vision is not None and m.nranks > 1:
+        # a follower's step uploads the driver's aligner rows (the tower runs on the driver alone)
+        from resin_models_gaudi.deepseek_v41.vision import ALIGN_BYTES
+
+        align = dev.host_buffer(ALIGN_BYTES, np.uint8)
+        prog = GaudiProgram(E.REGISTERS)
+        prog.section("vision")
+        prog.upload(m.vision.align, (align.ctypes.data, 0, 0), (ALIGN_BYTES, 0, 0))
+        prog.finish()
+        vision = {"program": prog, "host": align}
     return Ds41Executor(
         glue=dev.glue,
         fill=m._native,
@@ -180,6 +191,7 @@ def build_executor(runner):
         },
         draft=draft,
         scoring=scoring,
+        vision=vision,
     )
 
 

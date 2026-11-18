@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use numpy::{PyArray2, PyArrayMethods, PyReadwriteArray1};
+use numpy::{PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadwriteArray1};
 use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -314,6 +314,17 @@ pub(crate) struct Ds41Executor {
     scoring: Option<ScoreSide>,
     /// a layout's card gate, which a replica on this rank's card shares (`attach_gate`)
     card_gate: Option<Py<CardGate>>,
+    /// the vision tower's aligner rows, moved between ranks (the tower runs on the driver, which
+    /// snapshots them into `host`; a follower's step uploads them before its prefill)
+    vision: Option<VisionSide>,
+}
+
+/// The vision tower's step-frame transport: a one-upload program, its pinned source, and the bytes
+/// staged for the next step (0: none staged).
+struct VisionSide {
+    program: Arc<step::Program>,
+    host: Pinned,
+    used: usize,
 }
 
 /// What a decode or prefill pass of a shape runs after its upload.
@@ -782,10 +793,18 @@ impl Ds41Executor {
 
     /// `forward`'s checks.
     fn check_plan(&self, plan: &BatchPlan) -> PyResult<()> {
-        if plan.media.iter().any(Option::is_some) {
-            return Err(PyNotImplementedError::new_err(
-                "this runner has no vision tower; text prompts only",
-            ));
+        let images = plan.media.iter().filter(|m| m.is_some()).count();
+        if images != 0 {
+            if self.model.marker <= 0 {
+                return Err(PyNotImplementedError::new_err(
+                    "this runner has no vision tower; text prompts only",
+                ));
+            }
+            if images > 1 {
+                return Err(PyNotImplementedError::new_err(
+                    "one image per request; several images come with a later story",
+                ));
+            }
         }
         if plan.needs_prompt_logprobs() && plan.phase != BatchPhase::Prefill {
             return Err(PyValueError::new_err(
@@ -1091,6 +1110,14 @@ impl Ds41Executor {
         let params = self.params(plan)?;
         let mut out = Outputs::empty();
         let mut prompt = None;
+        if let Some(side) = self.vision.as_mut() {
+            if side.used != 0 {
+                // a follower: the driver's aligner rows, staged by the step frame, go to the card
+                side.used = 0;
+                let program = Arc::clone(&side.program);
+                self.submit(py, &[(program, 0)], "vision")?;
+            }
+        }
         if plan.phase == BatchPhase::Prefill {
             let requests = if plan.needs_prompt_logprobs() {
                 score_requests(plan, self.vocab)
@@ -1391,7 +1418,7 @@ impl Ds41Executor {
     /// table, offset of its `last`); `geometry`: (slab rows, WINDOW block rows, HISTORY block rows, WINDOW blocks
     /// per slab); `model`: a dict of the model's numbers.
     #[new]
-    #[pyo3(signature = (*, glue, fill, context, layout, shapes, image, staging, sample, geometry, model, draft=None, scoring=None))]
+    #[pyo3(signature = (*, glue, fill, context, layout, shapes, image, staging, sample, geometry, model, draft=None, scoring=None, vision=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1407,6 +1434,7 @@ impl Ds41Executor {
         model: Bound<'_, PyDict>,
         draft: Option<Bound<'_, PyDict>>,
         scoring: Option<Bound<'_, PyDict>>,
+        vision: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let scoring = match scoring {
             Some(d) => {
@@ -1457,6 +1485,23 @@ impl Ds41Executor {
                     stats: speculative::Stats::default(),
                 })
             }
+            None => None,
+        };
+        let vision = match vision {
+            Some(d) => Some(VisionSide {
+                program: d
+                    .get_item("program")?
+                    .ok_or_else(|| PyValueError::new_err("vision has no program"))?
+                    .extract::<pyo3::pycell::PyRef<'_, GaudiProgram>>()?
+                    .program()?,
+                host: Pinned::new(
+                    "vision align",
+                    d.get_item("host")?
+                        .ok_or_else(|| PyValueError::new_err("vision has no host"))?
+                        .extract::<PyReadwriteArray1<'_, u8>>()?,
+                )?,
+                used: 0,
+            }),
             None => None,
         };
         let (fill_model, fill_tables, cs) = fill.parts(py);
@@ -1548,6 +1593,7 @@ impl Ds41Executor {
                 history_block_rows,
                 window_per_slab,
             },
+            vision,
             image: Images::new(device, host, stride, events)?,
             staging: staging_host,
             staging_stride,
@@ -1632,6 +1678,29 @@ impl Ds41Executor {
         crate::metrics::RunnerMetrics::speculation(drafts, accepted, blocks)
     }
 
+    /// The media of the plan about to run: each image's prompt position, aligned height and width,
+    /// and first aligner row (empty: a text plan). The step fills take the image span from here.
+    /// With ranks, `align` is the tower's aligner rows the driver just computed, which the call's
+    /// step frame carries to the followers.
+    #[pyo3(signature = (media, align=None))]
+    fn set_media(
+        &mut self,
+        media: Vec<(i64, i64, i64, i64)>,
+        align: Option<PyReadonlyArray1<'_, u8>>,
+    ) -> PyResult<()> {
+        self.model.media = media;
+        if let (Some(side), Some(data)) = (&mut self.vision, align) {
+            let data = data.as_array();
+            let data = data
+                .as_slice()
+                .ok_or_else(|| PyValueError::new_err("align must be contiguous"))?;
+            // SAFETY: the runner gives no more bytes than the pinned region it allocated
+            unsafe { side.host.bytes_mut(0, data.len()) }.copy_from_slice(data);
+            side.used = data.len();
+        }
+        Ok(())
+    }
+
     /// The benchmark's fixed acceptance (`SpeculativeStats.benchmark_accepted_drafts`): every row accepts this
     /// many drafts (None: the samples decide).
     #[getter]
@@ -1690,7 +1759,7 @@ impl Ds41Executor {
     fn release(&mut self, py: Python<'_>, sequence_ids: Vec<u64>) -> PyResult<()> {
         if let Some(ranks) = self.ranks.as_ref() {
             self.timings.announce +=
-                ranks.announce(py, OP_RELEASE, None, false, false, &sequence_ids)?;
+                ranks.announce(py, OP_RELEASE, None, false, false, &sequence_ids, None)?;
         }
         self.release_ids(py, &sequence_ids)
     }
@@ -1746,7 +1815,7 @@ impl Ds41Executor {
     /// The driver: tell the followers to stop serving.
     fn close(&mut self, py: Python<'_>) -> PyResult<()> {
         if let Some(ranks) = self.ranks.take() {
-            self.timings.announce += ranks.announce(py, OP_CLOSE, None, false, false, &[])?;
+            self.timings.announce += ranks.announce(py, OP_CLOSE, None, false, false, &[], None)?;
         }
         Ok(())
     }
@@ -2231,8 +2300,17 @@ impl Ds41Executor {
             }
         }
         let speculating = self.speculating(plan);
+        let vision = match &mut self.vision {
+            Some(side) if side.used != 0 && !self.model.media.is_empty() => {
+                let bytes =
+                    unsafe { side.host.bytes_mut(0, side.used) }.to_vec();
+                side.used = 0;
+                Some((self.model.media.clone(), bytes))
+            }
+            _ => None,
+        };
         self.timings.announce +=
-            ranks.announce(py, op, Some(plan), feedback.is_some(), speculating, &[])?;
+            ranks.announce(py, op, Some(plan), feedback.is_some(), speculating, &[], vision)?;
         Ok(())
     }
 
@@ -2256,6 +2334,21 @@ impl Replay for Ds41Executor {
     fn set_fixed(&mut self, fixed: Option<usize>) {
         if let Some(draft) = self.draft.as_mut() {
             draft.stats.fixed = fixed;
+        }
+    }
+
+    fn apply_vision(&mut self, media: &[(i64, i64, i64, i64)], align: &[u8]) -> PyResult<()> {
+        self.model.media = media.to_vec();
+        match &mut self.vision {
+            Some(side) => {
+                // SAFETY: the frame's bytes fit the pinned region the runner allocated for them
+                unsafe { side.host.bytes_mut(0, align.len()) }.copy_from_slice(align);
+                side.used = align.len();
+                Ok(())
+            }
+            None => Err(PyValueError::new_err(
+                "a vision step for a rank with no vision tower",
+            )),
         }
     }
 

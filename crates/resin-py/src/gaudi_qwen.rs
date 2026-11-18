@@ -2133,7 +2133,7 @@ impl QwenExecutor {
         ids: &[u64],
     ) -> PyResult<()> {
         if let Some(ranks) = self.ranks.as_ref() {
-            self.timings.announce += ranks.announce(py, op, plan, continues, speculating, ids)?;
+            self.timings.announce += ranks.announce(py, op, plan, continues, speculating, ids, None)?;
         }
         Ok(())
     }

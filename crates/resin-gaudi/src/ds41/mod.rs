@@ -68,6 +68,12 @@ pub struct Model {
     pub prefilter_min: i64,
     /// a prefill step whose columns see at most this many compressed entries attends densely (`DENSE_KEYS`)
     pub dense_keys: i64,
+    /// the image marker token id of a vision checkpoint (0: no vision tower; image columns, whose token is
+    /// the marker, take no part in an n-gram and route with the gate's second bias)
+    pub marker: i64,
+    /// the media of the plan being filled: each image's prompt position, aligned height and width, and
+    /// first aligner row (the runner sets it per plan; ``resin_models_gaudi.deepseek_v41.vision``)
+    pub media: Vec<(i64, i64, i64, i64)>,
 }
 
 /// Byte offsets of one shape's tables in a host copy.
@@ -123,6 +129,9 @@ pub struct Tables {
     pub cmp_lat: Vec<usize>,
     /// a decode shape with DSpark: its draft step's (block indices, block slots, anchors)
     pub draft: Option<(usize, usize, usize)>,
+    /// a vision model's (8 i32) media table (usize::MAX: none): the merge's start column, aligned
+    /// height and width, and aligner row base (the rest stay 0)
+    pub vmeta: usize,
 }
 
 /// One step's rows (sequences), flat: per row its first column, first position and token count, its WINDOW
@@ -747,6 +756,17 @@ pub fn fill_tokens(
     {
         let older_n = engram.n - 1;
         let mut older = vec![engram.pad_id; t * older_n];
+        // an image column takes no part in an n-gram (the reference's engram mask): its slot holds the pad
+        let comp = |token: i64| {
+            if model.marker > 0 && token == model.marker {
+                Some(engram.pad_id)
+            } else {
+                usize::try_from(token)
+                    .ok()
+                    .and_then(|token| engram.token_map.get(token))
+                    .copied()
+            }
+        };
         for k in 0..r_count {
             let (column, real) = (rows.column[k] as usize, rows.real[k] as usize);
             if real != 1 && tokens.is_none() {
@@ -760,11 +780,9 @@ pub fn fill_tokens(
                     seen.push(tokens.expect("checked above")[column + j - 1]);
                 }
                 for (i, &token) in seen.iter().rev().take(older_n).enumerate() {
-                    let id = usize::try_from(token)
-                        .ok()
-                        .and_then(|token| engram.token_map.get(token))
+                    let id = comp(token)
                         .ok_or_else(|| format!("token {token} is outside the Engram map"))?;
-                    older[(column + j) * older_n + i] = *id;
+                    older[(column + j) * older_n + i] = id;
                 }
             }
         }
@@ -790,7 +808,7 @@ pub fn fill_tokens(
         && !tables.engram_ids.is_empty()
     {
         let tokens = tokens.ok_or("a step that hashes on the host needs its tokens")?;
-        let ids = engram_ids(engram, rows, tokens, t)?;
+        let ids = engram_ids(engram, rows, tokens, t, model.marker)?;
         let width = (engram.n - 1) * engram.heads;
         for &(table, e) in &tables.engram_ids {
             for c in 0..t {
@@ -802,6 +820,23 @@ pub fn fill_tokens(
                     );
                 }
             }
+        }
+    }
+    if model.marker > 0 && tables.vmeta != usize::MAX {
+        // the embedding graph merges one image per step: its span start as a step column, the aligned
+        // grid, and the first aligner row (-1: no image starts in this step)
+        let mut v = [-1i64, 0, 0, 0];
+        'image: for &(start, h, w_, base) in &model.media {
+            for k in 0..r_count {
+                let (column, pos0, real) = (rows.column[k], rows.pos0[k], rows.real[k]);
+                if start >= pos0 && start < pos0 + real {
+                    v = [column + start - pos0, h, w_, base];
+                    break 'image;
+                }
+            }
+        }
+        for (j, &x) in v.iter().enumerate() {
+            w.set(tables.vmeta, j, x);
         }
     }
     Ok(())
@@ -968,11 +1003,15 @@ fn engram_ids(
     rows: &Rows<'_>,
     tokens: &[i64],
     t: usize,
+    marker: i64,
 ) -> Result<Vec<i64>, String> {
     let (n, heads, layers) = (engram.n, engram.heads, engram.layers);
     let width = (n - 1) * heads;
     let mut out = vec![0i64; t * layers * width];
     let compressed = |token: i64| {
+        if marker > 0 && token == marker {
+            return Ok(engram.pad_id); // an image column takes no part in an n-gram
+        }
         usize::try_from(token)
             .ok()
             .and_then(|token| engram.token_map.get(token))
@@ -1094,7 +1133,9 @@ mod tests {
             prefilter_blocks: 0,
             prefilter_min: 0,
             dense_keys: 0,
-        };
+
+            marker: 0,
+            media: Vec::new(),        };
         let tables = Tables {
             t: 1,
             ix_slots: 16,

@@ -331,6 +331,7 @@ impl Ranked {
 
     /// The driver: send this runner call to the followers, which replay it (`serve`). Returns the nanoseconds it
     /// took.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn announce(
         &self,
         py: Python<'_>,
@@ -339,12 +340,13 @@ impl Ranked {
         continues: bool,
         speculating: bool,
         ids: &[u64],
+        vision: Option<(Vec<(i64, i64, i64, i64)>, Vec<u8>)>,
     ) -> PyResult<u64> {
         if !self.driver {
             return Ok(0);
         }
         let start = Instant::now();
-        let payload = encode_step(op, continues, speculating, self.fixed, plan, ids)?;
+        let payload = encode_step(op, continues, speculating, self.fixed, plan, ids, vision)?;
         self.group.borrow_mut(py).send_step(py, &payload)?;
         crate::step_trace::mark("announced", i64::from(op));
         Ok(start.elapsed().as_nanos() as u64)
@@ -419,6 +421,13 @@ pub(crate) trait Replay:
     /// The driver's benchmark acceptance (`fixed_acceptance`), from each call's frame: a follower accepts drafts as
     /// the driver does, or its positions and states part from the plans.
     fn set_fixed(&mut self, _fixed: Option<usize>) {}
+    /// A vision step's frame: the image spans and the driver's aligner rows, which the follower's
+    /// step merges in place of running the tower itself (the tower runs on the driver alone).
+    fn apply_vision(&mut self, _media: &[(i64, i64, i64, i64)], _align: &[u8]) -> PyResult<()> {
+        Err(pyo3::exceptions::PyNotImplementedError::new_err(
+            "a vision step for a runner without a vision tower",
+        ))
+    }
     fn replay_forward(
         slf: &Bound<'_, Self>,
         py: Python<'_>,
@@ -465,6 +474,9 @@ pub(crate) fn serve<E: Replay>(slf: &Bound<'_, E>, py: Python<'_>) -> PyResult<u
                     let mut executor = slf.borrow_mut();
                     executor.set_speculating(Some(frame.speculating));
                     executor.set_fixed(frame.fixed);
+                    if let Some((media, align)) = &frame.vision {
+                        executor.apply_vision(media, align)?;
+                    }
                 }
                 let previous = last.take();
                 let harvest = |previous: Option<Py<PyAny>>| -> PyResult<()> {
