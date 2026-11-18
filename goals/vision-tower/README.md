@@ -67,6 +67,7 @@ model. `/v1/models` reports it as `supports_vision`.
 - [11-image-work-in-metrics](11-image-work-in-metrics.md) — As a server operator, I want each request's image work in the metrics, so that I can find a slow one. Requires: #2
 - [12-published-image-examples](12-published-image-examples.md) — As an app developer, I want published image examples with the answer each one gets, so that I can judge my results. Requires: #2
 - [13-vision-with-drafting-on](13-vision-with-drafting-on.md) — As a server operator, I want vision to work with speculative decoding on, so that one server gives both images and text speed. Requires: #2
+- [14-post-accept-runner-error-kills-server](14-post-accept-runner-error-kills-server.md) — As a server operator, I want one bad request to fail only that request, so that other clients keep their answers. Found during story 04 work; no story owns it yet.
 
 ## Out of scope
 
