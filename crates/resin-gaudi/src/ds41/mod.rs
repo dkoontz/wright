@@ -129,10 +129,18 @@ pub struct Tables {
     pub cmp_lat: Vec<usize>,
     /// a decode shape with DSpark: its draft step's (block indices, block slots, anchors)
     pub draft: Option<(usize, usize, usize)>,
-    /// a vision model's (8 i32) media table (usize::MAX: none): the merge's start column, aligned
-    /// height and width, and aligner row base (the rest stay 0)
+    /// a vision model's media table (usize::MAX: none): `VMETA_MAX` (start column, aligned height
+    /// and width, aligner row base) groups; the merge stops at the first group whose start is < 0
     pub vmeta: usize,
 }
+
+/// The images one step's media table (`vit.vmeta`) can carry: 32 (start, height, width, base)
+/// groups of 4 words, plus the (-1, 0, 0, 0) end marker the fill writes after the live groups.
+/// The kernel's per-column scan stops on that marker, so its cost is linear in the request's
+/// images, not in this bound.
+pub const VMETA_MAX: usize = 32;
+/// The words of that table: `VMETA_MAX` groups and the end marker.
+pub const VMETA_WORDS: usize = 4 * (VMETA_MAX + 1);
 
 /// One step's rows (sequences), flat: per row its first column, first position and token count, its WINDOW
 /// block rows and ids from logical block `window_first`, its HISTORY block rows from block 0, and its tokens
@@ -822,28 +830,55 @@ pub fn fill_tokens(
             }
         }
     }
-    if model.marker > 0 && tables.vmeta != usize::MAX {
-        // the embedding graph merges one image per step: its span start as a step column, the aligned
-        // grid, and the first aligner row (-1: no image starts in this step)
-        let mut v = [-1i64, 0, 0, 0];
-        'image: for &(start, h, w_, base) in &model.media {
-            // the whole span, not just its first column: a span that crosses a chunk boundary
-            // merges from the chunk it started in too (the merge reads the same table)
-            let span = h * (w_ + 1) + 2;
-            for k in 0..r_count {
-                let (column, pos0, real) = (rows.column[k], rows.pos0[k], rows.real[k]);
-                if start < pos0 + real && start + span > pos0 {
-                    v = [column + start - pos0, h, w_, base];
-                    break 'image;
-                }
+    media_table(model, tables, &mut w, rows)?;
+    Ok(())
+}
+
+/// Write a step's media table (`vit.vmeta`, the merge kernel's input): one (span start as a step
+/// column, aligned height, aligned width, aligner row base) group per image of `model.media` whose
+/// span reaches the step, in prompt order, then the (0, -1, 0, 0) marker group the merge stops at.
+///
+/// The whole span decides a hit, not just its first column: a span that crosses a prefill chunk
+/// boundary merges from the chunk it started in too, and the chunk it continues in gets a negative
+/// start (vit_merge.c). Story 04 lists every reaching image, so a step with two image spans merges
+/// both; story 02 wrote only the first.
+fn media_table(
+    model: &Model,
+    tables: &Tables,
+    w: &mut Words<'_>,
+    rows: &Rows<'_>,
+) -> Result<(), String> {
+    if model.marker <= 0 || tables.vmeta == usize::MAX {
+        return Ok(());
+    }
+    let mut live: Vec<[i64; 4]> = Vec::new();
+    for &(start, h, w_, base) in &model.media {
+        let span = h * (w_ + 1) + 2;
+        for k in 0..rows.len() {
+            let (column, pos0, real) = (rows.column[k], rows.pos0[k], rows.real[k]);
+            if start < pos0 + real && start + span > pos0 {
+                live.push([column + start - pos0, h, w_, base]);
+                break;
             }
         }
-        for (j, &x) in v.iter().enumerate() {
-            w.set(tables.vmeta, j, x);
+    }
+    if live.len() > VMETA_MAX {
+        // Past the table's room an image cannot be listed, so its span keeps its raw marker
+        // embedding. Refusing the step would be worse: an error from a fill is a runner error after
+        // the Engine accepted the request, which ends the inference actor and the server (story 14,
+        // goals/vision-tower/reports/story-validation-map.md). A cap belongs at admission, where a
+        // later story can put it.
+        live.truncate(VMETA_MAX);
+    }
+    // the merge stops at a group whose height is <= 0, so a stale word beyond the marker cannot
+    // start a span
+    for (i, image) in live.iter().enumerate() {
+        for (j, &x) in image.iter().enumerate() {
+            w.set(tables.vmeta, 4 * i + j, x);
         }
-        for j in v.len()..8 {
-            w.set(tables.vmeta, j, 0);
-        }
+    }
+    for (i, &x) in [0i64, -1, 0, 0].iter().enumerate() {
+        w.set(tables.vmeta, 4 * live.len() + i, x);
     }
     Ok(())
 }
@@ -1205,6 +1240,177 @@ mod tests {
             assert_eq!(follower.drafts(1), decided);
             assert_eq!(follower.lookahead(1), if decided { 3 } else { 0 });
         }
+    }
+
+    fn step_tables() -> Tables {
+        // A decode shape's offsets, spread so that no table the fill writes lands in another: the
+        // media table sits past the rope, slot, index and block tables.
+        Tables {
+            t: 4,
+            qb: 4,
+            win_slots: 4,
+            win_pages: 1,
+            groups2: 4,
+            ix_slots: 16,
+            nbytes: 1024 * 1024,
+            slots: 64 * 1024,
+            cs: [128 * 1024, 192 * 1024],
+            cs_inv: [256 * 1024, 320 * 1024],
+            ix_vis: [640 * 1024, 656 * 1024],
+            cmp_blocks: [672 * 1024, 688 * 1024],
+            ix: [vec![704 * 1024], vec![720 * 1024]],
+            ix_owner: [vec![vec![]], vec![vec![]]],
+            ix_visb: 736 * 1024,
+            ix_visb2: 752 * 1024,
+            ix_visc: 768 * 1024,
+            vmeta: 512 * 1024,
+            ..Tables::default()
+        }
+    }
+
+    fn vision_model(media: Vec<(i64, i64, i64, i64)>) -> Model {
+        Model {
+            heads: 8,
+            index_heads: 32,
+            sliding_window: 128,
+            layer_rows: vec![],
+            owners: vec![],
+            pending: vec![],
+            pages: 1,
+            kmax: 4096,
+            kc: 0,
+            candidate: None,
+            engram: None,
+            radix_min: 20480,
+            prefilter_blocks: 0,
+            prefilter_min: 0,
+            dense_keys: 0,
+            marker: 129264,
+            media,
+        }
+    }
+
+    fn one_row<'a>(column: &'a [i64], pos0: &'a [i64], real: &'a [i64]) -> Rows<'a> {
+        Rows {
+            column,
+            pos0,
+            real,
+            window_first: column,
+            window_indptr: &[0, 1],
+            window: &[1],
+            window_ids: &[1],
+            history_indptr: &[0, 1],
+            history: &[1],
+            before_indptr: &[0, 0],
+            before: &[],
+        }
+    }
+
+    fn run_fill(model: &Model, tables: &Tables, rows: &Rows<'_>, positions: &[i64]) -> Vec<u8> {
+        // the media table is written by `fill_tokens`, which `fill` reaches with `with_tokens`
+        let mut host = vec![0u8; tables.nbytes];
+        let last = *positions.iter().max().unwrap_or(&0i64) as usize;
+        let cs = vec![0f32; (1 + last) * ROPE];
+        fill(
+            model,
+            tables,
+            &mut host,
+            rows,
+            positions,
+            None,
+            true,
+            None,
+            [&cs, &cs],
+        )
+        .unwrap();
+        host
+    }
+
+    fn vmeta_groups(host: &[u8], tables: &Tables) -> Vec<[i64; 4]> {
+        // tables.vmeta is a byte offset, and a group is 4 words
+        let g = |i: usize| {
+            let at = tables.vmeta + 16 * i;
+            std::array::from_fn(|j| {
+                i32::from_le_bytes(host[at + 4 * j..at + 4 * j + 4].try_into().unwrap()) as i64
+            })
+        };
+        (0..=VMETA_MAX)
+            .take_while(|&i| g(i)[1] > 0)
+            .map(g)
+            .collect()
+    }
+
+    #[test]
+    fn the_media_table_lists_every_image_of_a_step() {
+        // story 04: two images in one step get two groups, in prompt order, and the merge's marker
+        let tables = step_tables();
+        let model = vision_model(vec![(2, 2, 3, 0), (12, 4, 5, 8)]);
+        let (column, pos0, real) = ([0i64], [0i64], [4i64]);
+        let host = run_fill(
+            &model,
+            &tables,
+            &one_row(&column, &pos0, &real),
+            &[0, 1, 2, 3],
+        );
+        // the second image's span starts past this step's positions, so only the first is live
+        assert_eq!(vmeta_groups(&host, &tables), [[2, 2, 3, 0]]);
+    }
+
+    #[test]
+    fn a_step_that_carries_two_spans_gets_two_groups() {
+        let tables = step_tables();
+        // image 0: 2 x 3, positions 2..10; image 1: 4 x 5, positions 10..30 (base 8)
+        let model = vision_model(vec![(2, 2, 3, 0), (10, 4, 5, 8)]);
+        let (column, pos0, real) = ([0i64], [8i64], [4i64]);
+        let host = run_fill(
+            &model,
+            &tables,
+            &one_row(&column, &pos0, &real),
+            &[8, 9, 10, 11],
+        );
+        assert_eq!(
+            vmeta_groups(&host, &tables),
+            [[-6, 2, 3, 0], [2, 4, 5, 8]],
+            "a chunk that starts mid-span takes a negative start, and both images stay distinct"
+        );
+    }
+
+    #[test]
+    fn a_text_step_gets_an_empty_media_table() {
+        let tables = step_tables();
+        let model = vision_model(vec![]);
+        let (column, pos0, real) = ([0i64], [5i64], [1i64]);
+        let host = run_fill(&model, &tables, &one_row(&column, &pos0, &real), &[5]);
+        assert!(vmeta_groups(&host, &tables).is_empty());
+        let w = |at: usize| i32::from_le_bytes(host[at..at + 4].try_into().unwrap()) as i64;
+        assert_eq!(
+            [
+                w(tables.vmeta),
+                w(tables.vmeta + 4),
+                w(tables.vmeta + 8),
+                w(tables.vmeta + 12)
+            ],
+            [0, -1, 0, 0],
+            "the first group is the marker the merge stops at"
+        );
+    }
+
+    #[test]
+    fn a_step_of_too_many_images_fills_the_table_and_drops_the_rest() {
+        // A refusal here would be a runner error after the Engine accepted the request, which ends
+        // the server (story 14); the fill caps the list instead.
+        let tables = step_tables();
+        let model = vision_model((0..(VMETA_MAX + 3) as i64).map(|i| (0, 1, 1, i)).collect());
+        let (column, pos0, real) = ([0i64], [0i64], [4i64]);
+        let host = run_fill(
+            &model,
+            &tables,
+            &one_row(&column, &pos0, &real),
+            &[0, 1, 2, 3],
+        );
+        let live = vmeta_groups(&host, &tables);
+        assert_eq!(live.len(), VMETA_MAX);
+        assert_eq!(live[VMETA_MAX - 1], [0, 1, 1, VMETA_MAX as i64 - 1]);
     }
 
     #[test]

@@ -299,10 +299,8 @@ class DeepSeekV41GaudiRunner:
         # same aligner rows, so nothing is exchanged), tells the fill where the spans are, and
         # hands the plan to the native executor (which refuses media it was not told about).
         if any(image is not None for image in plan.media):
-            for item in plan.media:
-                for image in () if item is None else item.images:
-                    self.model.vision.forward(image)
-            meta = self.model.vision.meta(plan.media)
+            # one launch per image, each writing its own region rows (story 04 keeps them distinct)
+            meta = self.model.vision.run(plan.media)
             self.executor.set_media(meta, self.model.vision.snapshot(meta))
         else:
             self.executor.set_media([])

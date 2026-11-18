@@ -243,7 +243,7 @@ def embed_graph(device: Device, dims: Dims, tokens: int, vocab: int) -> Graph:
 
     if not dims.vision:
         return glm_embed(device, dims, tokens, vocab)  # type: ignore[arg-type]
-    from resin_models_gaudi.deepseek_v41.vision import LLM, MAXLL
+    from resin_models_gaudi.deepseek_v41.vision import LLM, MAXLL, VMETA_WORDS
 
     lg = LayerGraph(device, f"embed_T{tokens}", dims, tokens)
     H, T = dims.hidden, tokens
@@ -261,7 +261,8 @@ def embed_graph(device: Device, dims: Dims, tokens: int, vocab: int) -> Graph:
         lg.node(
             "rg_vit_merge_f32",
             [e32, lg.input("vit.align", (LLM, MAXLL), F32),
-             lg.input("vit.delims", (LLM, 3), F32), lg.input("vit.vmeta", (8,), I32)],
+             lg.input("vit.delims", (LLM, 3), F32),
+             lg.input("vit.vmeta", (VMETA_WORDS,), I32)],
             [merged],
         )
         e32 = merged

@@ -26,12 +26,38 @@ PATCH, THETA, RATIO = 14, 10000.0, 3
 KPATCH = 3 * PATCH * PATCH  # 588
 LLM = DIM * 5  # the language model's hidden size, 5120
 MAXN = 9216  # 9 * the 1024 language tokens one image takes
-MAXLL = 1024  # max_image_tokens
+MAXLL = 1024  # max_image_tokens: one image's rows; a request's images stack after each other
 TMAX = 2048  # the language model's prefill chunk (the merge's column bound)
 ALIGN_BYTES = LLM * MAXLL * 4  # the aligner region, bytes
 EPS = 1e-6
 
 GEMM_NT = struct.pack("??", False, True)  # y(M, N) = x(K, N) . w(K, M)^T
+
+# The images one step's media table (``vit.vmeta``) can carry, and its word count: `VMETA_IMAGES`
+# (start, height, width, base) groups plus the (0, -1, 0, 0) end marker group. These mirror
+# `VMETA_MAX` and `VMETA_WORDS` in crates/resin-gaudi/src/ds41/mod.rs, which the step fill writes.
+VMETA_IMAGES = 32
+VMETA_WORDS = 4 * (VMETA_IMAGES + 1)
+
+
+def vmeta_groups(meta, rows) -> list[tuple[int, int, int, int]]:
+    """The media table of one step, as the Rust fill writes it (``ds41::fill``): the groups of the
+    images whose span reaches the step, each with its span start as a step column, then the (0, -1,
+    0, 0) marker group the merge stops at. ``meta``: ``VisionTower.meta`` rows (prompt position,
+    aligned height and width, region row); ``rows``: (first column, first position, real token count)
+    per step row. The whole span decides a hit, so a span that crosses a chunk boundary merges from
+    the chunk it started in too. A step's live images are capped at the table's room, as the fill
+    caps them: an error there would end the server (vit_copy.c's note; story 14), so the cap belongs
+    at admission."""
+    live = []
+    for start, h, w, base in meta:
+        span = h * (w + 1) + 2
+        for column, pos0, real in rows:
+            if start < pos0 + real and start + span > pos0:
+                live.append((column + start - pos0, h, w, base))
+                break
+    live = live[:VMETA_IMAGES]
+    return live + [(0, -1, 0, 0)]
 
 
 def sdpa_stats(scale: float = HDIM**-0.5, mode: int = 0) -> bytes:
@@ -160,7 +186,10 @@ def build_graph(device, n_h: int, n_w: int) -> Graph:
     # a GEMM cannot write a persistent tensor, so the rows land in the shared region by copy
     a2 = g.tensor((LLM, nl), F32)
     g.node("gemm", [a1, weight("al.w2", (LLM, LLM)), weight("al.w2.b", (LLM,))], [a2], GEMM_NT)
-    g.node("rg_vit_copy_f32", [a2], [align])
+    # the region column this image starts at (``VisionTower.forward`` uploads it before the launch):
+    # one request's images stack in the region, and the program is compiled per grid, not per request
+    vbase = g.input("vit.vbase", (1,), I32)
+    g.node("rg_vit_copy_f32", [a2, vbase], [align])
     return g
 
 
@@ -204,6 +233,11 @@ def prepare_vision(src) -> dict[str, np.ndarray]:
     return out
 
 
+def media_images(media) -> list:
+    """A plan's images in prompt order (``media``: a plan's ``media`` list); the order ``meta`` numbers."""
+    return [image for item in media if item is not None for image in item.images]
+
+
 class VisionTower:
     """The compiled vision programs of one rank. ``forward`` runs one image and leaves its aligner
     rows in the device region the embedding graph merges."""
@@ -217,8 +251,10 @@ class VisionTower:
         self.patches = model._malloc(KPATCH * 4 * MAXN)
         self.align = model._malloc(LLM * 4 * MAXLL)
         d.memset32(self.align, 0, LLM * MAXLL)
+        self.vbase = model._malloc(256)  # the copy's destination column, set per launch
         model.w.update(
-            {"vit.cs": self.cs, "vit.sn": self.sn, "vit.patches": self.patches, "vit.align": self.align}
+            {"vit.cs": self.cs, "vit.sn": self.sn, "vit.patches": self.patches, "vit.align": self.align,
+             "vit.vbase": self.vbase}
         )  # fmt: skip
 
     def _program(self, n_h: int, n_w: int):
@@ -231,13 +267,28 @@ class VisionTower:
             self.programs[key] = prog
         return prog
 
-    def forward(self, image) -> None:
-        """Run one ``DeepSeekV41Image`` into the aligner region."""
+    def run(self, media) -> list[tuple[int, int, int, int]]:
+        """Run every image of a plan's media into its own region rows, and return the fill's media
+        rows (story 04: one request's images stay distinct; the launches are serial, so the shared
+        patch and rope scratch needs no per-image copy)."""
+        meta = self.meta(media)
+        images = media_images(media)
+        for image, (_, _, _, base) in zip(images, meta, strict=True):
+            self.forward(image, base)
+        return meta
+
+    def forward(self, image, base: int = 0) -> None:
+        """Run one ``DeepSeekV41Image`` into the aligner region, at region row ``base``."""
         d = self.model.device
         n_h, n_w = image.n_vit_h, image.n_vit_w
         n = n_h * n_w
         if n > MAXN:
             raise ValueError(f"an {n_h}x{n_w} grid takes more than {MAXN} vision tokens")
+        if base < 0 or base >= MAXLL:
+            # Nothing of this image can land in the region. Raise nothing: an error from a step's
+            # forward ends the inference actor and the server (story 14), and the merge leaves such
+            # rows as raw embeddings anyway.
+            return
         self._program(n_h, n_w)
         npad = -(-n // 64) * 64
         tab = cos_sin(n_h, n_w)
@@ -250,12 +301,13 @@ class VisionTower:
         d.h2d(self.cs, cbuf)
         d.h2d(self.sn, sbuf)
         d.h2d(self.patches, pbuf)
+        d.h2d(self.vbase, np.array([base], np.int32))
         self.programs[(n_h, n_w)].launch()
         d.sync()
 
     def snapshot(self, meta) -> np.ndarray | None:
         """The aligner rows the images of ``meta`` fill, raw bytes (for the step frame)."""
-        rows = max((base + h * w for _, h, w, base in meta), default=0)
+        rows = min(max((base + h * w for _, h, w, base in meta), default=0), MAXLL)
         return (
             self.model.device.d2h(self.align, (LLM * rows * 4,), np.uint8)
             if rows
@@ -264,7 +316,10 @@ class VisionTower:
 
     def meta(self, media) -> list[tuple[int, int, int, int]]:
         """The fill's media rows: each image's prompt position, aligned height and width, and first
-        aligner row, in prompt order (``media``: a plan's ``media`` list)."""
+        aligner row, in prompt order (``media``: a plan's ``media`` list). The rows stack, so they
+        match what ``run`` writes; a request whose images need more than ``MAXLL`` rows in total
+        overflows the region, and those spans keep their raw embedding (vit_copy.c, vit_merge.c
+        clamp to the region)."""
         base, out = 0, []
         for item in media:
             if item is None:

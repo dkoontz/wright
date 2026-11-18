@@ -3,6 +3,33 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-19 — Story 04 fixed in code; card verification pending deploy (worker 12 + coordinator)
+
+Worker 12 (dispatch ctx_88d59a8905ae) fixed all three story-04 sites; report
+`reports/story04-multimage-fix.md`. The mechanism for a per-launch value: node params are
+hashed into the recipe cache key and `rg_launch` takes no arguments, so a persistent
+(1,) i32 staging tensor (`vit.vbase`, h2d'd before each launch) is the only way to tell
+the kernel its destination row without bloating the compile cache. The step media table
+grew from 4 words to `VMETA_WORDS = 132` (32 (start,H,W,base) groups + a (0,-1,0,0) end
+marker); the Rust fill (`media_table()` in ds41/mod.rs) lists every image whose span
+reaches the step, and `vit_merge.c` scans the groups and stops at the marker — a text or
+draft step reads one word, so story 10's speed path is untouched. check_plan's dead
+`images > 1` refusal is removed (it counted slots, not images). Beyond 32 images or 1024
+stacked region rows, extra images merge from raw marker embeddings: clamped, not raised,
+because a post-accept raise kills the server (story 14). A cap at admission is a known
+gap, unowned.
+
+Coordinator re-ran the checks on the mac: `cargo clippy -p resin-gaudi` clean, `cargo
+test -p resin-gaudi` 47 passed, pytest 14 passed (the 10 new story-04 guards fail
+pre-fix), ruff clean, ty clean. `resin-py` cannot compile on macOS (Linux-only cfgs), so
+workspace-wide clippy was not run; that was already true pre-change.
+
+Deploy note: BOTH crates changed, so the typhon deploy needs the maturin rebuild
+(`cd repo && .venv/bin/maturin develop --uv`) after rsync, or the bug reproduces. The
+report carries a 14-step card checklist; steps 1-8 are the core, 9-14 are the edges.
+The deploy directory on typhon IS the live server, so card verification needs the
+server exclusively (~20 min restart). Paused for the user to clear the traffic.
+
 ## 2026-11-19 — Story 04 scope: three sites, not one; server-kill hazard (coordinator)
 
 Worker 10's map report (`reports/story-validation-map.md`, commit `e323a6e`) arrived late

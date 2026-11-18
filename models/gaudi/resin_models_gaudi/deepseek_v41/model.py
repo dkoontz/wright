@@ -42,7 +42,11 @@ from resin_models_gaudi.deepseek_v41.cache import (
     CacheGeometry,
 )
 from resin_models_gaudi.deepseek_v41.rope import cs_table, layer_frequencies
-from resin_models_gaudi.deepseek_v41.vision import VisionTower, prepare_vision
+from resin_models_gaudi.deepseek_v41.vision import (
+    VMETA_WORDS,
+    VisionTower,
+    prepare_vision,
+)
 from resin_models_gaudi.deepseek_v41.weights import (
     RankSlices,
     engram_hash_tables,
@@ -223,7 +227,8 @@ class _Tables:
         add("tok", i32, T)
         add("meta", i32, 4)
         if model.cfg.vision:
-            add("vit.vmeta", i32, 8)  # the merge's span start, grid and aligner row base
+            # the merge's per-image (span start, grid, aligner row base) groups and the end marker
+            add("vit.vmeta", i32, VMETA_WORDS)
         for k in ("cs0", "cs0_inv", "cs1", "cs1_inv"):
             add(k, f32, T, 128)
         add("cs_g2", f32, shape.groups2, 128)

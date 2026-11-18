@@ -793,19 +793,17 @@ impl Ds41Executor {
 
     /// `forward`'s checks.
     fn check_plan(&self, plan: &BatchPlan) -> PyResult<()> {
-        let images = plan.media.iter().filter(|m| m.is_some()).count();
-        if images != 0 {
-            if self.model.marker <= 0 {
-                return Err(PyNotImplementedError::new_err(
-                    "this runner has no vision tower; text prompts only",
-                ));
-            }
-            if images > 1 {
-                return Err(PyNotImplementedError::new_err(
-                    "one image per request; several images come with a later story",
-                ));
-            }
+        if plan.media.iter().any(|m| m.is_some()) && self.model.marker <= 0 {
+            // A text-only build cannot run an image plan. A refusal here is a runner error after the
+            // Engine accepted the request, so it ends the actor and the server (story 14); the story
+            // 08 check is an admission-time one, and this stays only as the last line.
+            return Err(PyNotImplementedError::new_err(
+                "this runner has no vision tower; text prompts only",
+            ));
         }
+        // Story 04: a request's several images are supported, so the old refusal of a several-image
+        // plan is gone. It counted `plan.media` slots (one per row) rather than images, so it never
+        // fired for the two-images-in-one-message case it was written for.
         if plan.needs_prompt_logprobs() && plan.phase != BatchPhase::Prefill {
             return Err(PyValueError::new_err(
                 "prompt logprobs are scored by prefill plans",
