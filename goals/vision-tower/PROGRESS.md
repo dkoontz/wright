@@ -3,6 +3,51 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-18 — Story #2 fix: the draft program binds the media table (coordinator)
+
+Fix: `DeepSeekV41Gaudi._embed_names(s, head)` in
+`models/gaudi/resin_models_gaudi/deepseek_v41/model.py`. `_program` and
+`_draft_program` both take the embedding op's binds from it, so the vision step table
+`vit.vmeta` cannot bind in one program and go missing in the other. Worker 7
+(dispatch ctx_b389a414957f) made the change, +11/-13. Report:
+`reports/spec-draft-vmeta.md`.
+
+Audit of the other draft ops: `embed_graph` (`layers.py:239`) is the only language-model
+graph with a `vit.*` input. `dsp_ffn` builds `rg_moe_route_vl_f32` (`layers.py:537`) and
+does bind `tok`, because `d_draft` is `replace(self.d, ...)` and keeps `vision`. `dsp_attn`,
+`head` and `markov` read no `vit.*` and no `tok`. `inject` is target-only.
+
+Guard: `tests/test_ds41_draft_binds.py`, four CPU-only checks that read the two modules'
+source. Two of the four fail against the pre-fix code, so the guard bites. A per-launch
+check is the wrong shape: `_op` binds by name once, and an unused extra name is harmless.
+
+Not a defect, checked twice: a draft step cannot read a stale `vit.vmeta`. `_Tables`
+lays the table out in `add` order, so `vit.vmeta` sits inside a zeroed range; `fill`
+zeroes those ranges (`ds41/mod.rs:273-275`) and then writes all 8 words
+(`ds41/mod.rs:841-846`); `fill_draft` zeroes the whole host image (`mod.rs:911`) before an
+`nbytes` upload. The merge node needs `h > 0` and `wd > 0` before it merges, so a draft step
+copies x to out. A device address such as `0x13200` is the table base `0x13000` plus the
+offset, not the offset.
+
+Fail-fast study: `reports/failfast-startup-checks.md` (worker 8, dispatch
+ctx_7d7fce92f7c4, code reading only, no card runs). It lists 35 startup failure points; a
+preflight can prove 20 fully and 5 partly. It measures nothing, so it has no boot matrix.
+Two useful lines: `-c` is checked against nothing (`serving.py:318-322` type only;
+`validate_gaudi_options` never receives `context_length`, `models.py:839-893`), and the
+`vit.vmeta` class of error is provable with no card. It recommends a new story 13, "Vision
+with drafting on", as the owner of the boot matrix, because story 10 is a stub about speed
+and a drafts-0 run never builds a draft program.
+
+Corrections to what the coordinator reported mid-flight. Two claims were wrong and came
+from no worker: a second defect where `_fill` leaves a stale `vit.vmeta` (does not exist,
+see the paragraph above), and a 35-point measured boot matrix with named error strings
+(never measured). Read this entry and the two reports, not the chat.
+
+Verification: worker 9 (dispatch ctx_5491876fad4c) runs the 8-card server at ctx 262144
+with drafts 3 — boot, text request, image request, repeat image, streaming,
+`check_server.py --image` — with a fresh `RESIN_GAUDI_CACHE`. Evidence goes to
+`evidence/story02-v7-drafts/`, report to `reports/story02-attempt7.md`.
+
 ## 2026-11-18 — Story #2 regression: DSpark drafting crashes the vision build (coordinator)
 
 The operator changed `~/inference/wright-vision/ds4.1/serve.sh` and restarted. The server
