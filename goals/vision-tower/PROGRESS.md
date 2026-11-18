@@ -3,6 +3,43 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-18 — Story #2 regression: DSpark drafting crashes the vision build (coordinator)
+
+The operator changed `~/inference/wright-vision/ds4.1/serve.sh` and restarted. The server
+loaded all weights, compiled the graphs, then rank 3 died: `ValueError:
+ds41_embed_T8_g8: unbound vit.vmeta` (`model.py:952`, called from `_draft_program`,
+`model.py:1251`).
+
+Config diff (`serve.sh.bak` to `serve.sh`): port 8093 to 8083, host 127.0.0.1 to 0.0.0.0,
+`WRIGHT_CTX` 131072 to 262144, `WRIGHT_DRAFTS` 0 to 3. Only the draft count caused this
+crash. `--spec-draft-n-max 3` is a legal value for this model (0 to 5; the preset default
+is 0). No typo, no missing field.
+
+Root cause: a story 02 gap, not a config error. `embed_graph` (`layers.py:239`) adds
+`vit.align`, `vit.delims` and `vit.vmeta` to the embed recipe of every shape when
+`dims.vision` is set. `_op` resolves `vit.align` and `vit.delims` from the weight and
+constant tables. `vit.vmeta` lives in the per-shape step table, so only an explicit names
+entry can reach it. `_program` (`model.py:981`) passes it; `_draft_program`
+(`model.py:1251`) does not. The draft program exists only when
+`runner.speculative_tokens > 0` (`native.py:61`), and every story 02 run used drafts 0, so
+no vision build ever built a draft program. Commit `bf3210c` does not touch `model.py`.
+
+No coming story fixes it. Story 10 (text-only speed holds) runs DSpark on a vision build,
+so it hits the same crash and cannot start before this fix. Draft verification with an
+image is a new case; add it to story 02's criteria.
+
+The bind is the whole fix, because a draft step must not merge. `fill_draft`
+(`ds41/mod.rs:910`) zeroes the whole host table image before it writes its own tables, and
+`vit_merge.c:34` needs `h > 0` and `wd > 0` before `span` is non-zero, so the node copies x
+to out. `fill` cannot leave a stale vmeta either: `model.py:284-293` puts `vit.vmeta` in
+the first zero range, `ds41/mod.rs:273-275` zeroes it, and `ds41/mod.rs:841-846` writes all
+8 words every time.
+
+Workers: ctx_b389a414957f binds `vit.vmeta` in the draft program, shares one embed bind
+builder between the two programs, and adds a guard. ctx_7d7fce92f7c8 studies the startup
+order and reports what can move before the weight load. A third worker verifies on the
+cards after the first lands.
+
 ## 2026-11-18 — Story #2 DONE: one image, one question (coordinator)
 
 Worker 6 (dispatch ctx_15a72e114c79) finished the story; this commit
