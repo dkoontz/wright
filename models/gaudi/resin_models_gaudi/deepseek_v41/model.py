@@ -952,6 +952,14 @@ class DeepSeekV41Gaudi:
                 raise ValueError(f"{recipe.name}: unbound {n}")
         return _Op(recipe, bound)
 
+    def _embed_names(self, s: Shape, head: dict[str, int]) -> dict[str, int]:
+        """The embedding op's binds for a step of ``s``: the target program and the draft program take
+        them from here, so a vision build's step tables cannot bind in one and be missing in the other."""
+        names = {**head, "X": self.x[1], "c": self.cbuf[1], "X_out": self.x[0]}
+        if self.cfg.vision:  # the merge's span start, grid and aligner row base: a step table
+            names["vit.vmeta"] = self.table + self.tables[s].off["vit.vmeta"]
+        return names
+
     def _program(self, s: Shape) -> _Program:
         if (prog := self._programs.get(s)) is not None:
             return prog
@@ -977,17 +985,7 @@ class DeepSeekV41Gaudi:
             "arena": self.arena,
             "cmp_state": self.state,
         }
-        prog.embed = self._op(
-            self.r["embed", s],
-            None,
-            {
-                **head,
-                "X": x[1],
-                "c": c[1],
-                "X_out": x[0],
-                **({"vit.vmeta": t("vit.vmeta")} if self.cfg.vision else {}),
-            },
-        )
+        prog.embed = self._op(self.r["embed", s], None, self._embed_names(s, head))
         cur, cin, pin = (
             0,
             self.c_identity[s.T],
@@ -1248,9 +1246,9 @@ class DeepSeekV41Gaudi:
             "cmp_state": self.state,
         }
         prog: dict = {
-            "embed": self._op(self.r["embed", s], None, {**head, "X": x[1], "c": c[1], "X_out": x[0]}),
+            "embed": self._op(self.r["embed", s], None, self._embed_names(s, head)),
             "stages": [],
-        }  # fmt: skip
+        }
         # the first stage starts as layer 0 does: identity coefficients, a zero partial
         cur, cin, pin, cnext, pnext = 0, self.c_identity[s.T], self.pzero, 0, 0
         for k in range(self.stages):
