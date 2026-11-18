@@ -479,13 +479,17 @@ static bool geom_vit_zero(const HabanaKernelParams* p, uint64_t is[5], uint32_t*
 static bool geom_moe_route_vl(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
     is[0] = sz(p, true, 0, 1); is[1] = 1; *rank = 2; return true;
 }
-// vit_unfold: a 128-column block of the aligned GEMM operand of a block position
+// vit_unfold: (9216 / 128) * nllm cells, rank 1 (a rank-2 space loses cells at member chunk
+// boundaries; see the rank-2 rule in vit_rope3.c). The kernel decodes (jb, col) = (u % 72, u / 72).
 static bool geom_vit_unfold(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
-    is[0] = sz(p, true, 0, 0) / 128; is[1] = sz(p, true, 0, 1); *rank = 2; return true;
+    is[0] = (sz(p, true, 0, 0) / 128) * sz(p, true, 0, 1);
+    *rank = 1; return true;
 }
-// vit_copy: a 128-row block of one aligner column (the source GEMM tensor's column count)
+// vit_copy: (5120 / 128) * n cells, rank 1 (same rule as vit_unfold); the kernel decodes
+// (block, column) = (u % 40, u / 40).
 static bool geom_vit_copy(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
-    is[0] = 40; is[1] = sz(p, false, 0, 1); *rank = 2; return true;
+    is[0] = (sz(p, false, 0, 0) / 128) * sz(p, false, 0, 1);
+    *rank = 1; return true;
 }
 // vit_dump: like vit_copy but with the row count from the output (any multiple of 128)
 static bool geom_vit_dump(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
@@ -496,15 +500,22 @@ static bool geom_vit_hsum(const HabanaKernelParams* p, uint64_t is[5], uint32_t*
     is[0] = (sz(p, false, 0, 0) / 64) * sz(p, false, 0, 1);
     *rank = 1; return true;
 }
-// vit_merge: a 128-row block of a step column (span columns come from the aligner)
+// vit_merge: a 128-row block of a step column (span columns come from the aligner).
+// Rank 1 with the kernel decoding (blk, col) = (u % nb, u / nb): a rank-2 [40, T]
+// space lost 32 of 40 row blocks (member chunks do not map to one block each; see
+// the rank-2 rule in vit_rope3.c).
 static bool geom_vit_merge(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
-    is[0] = sz(p, true, 0, 0) / 128; is[1] = sz(p, true, 0, 1); *rank = 2; return true;
+    is[0] = (sz(p, true, 0, 0) / 128) * sz(p, true, 0, 1);
+    *rank = 1; return true;
 }
-// vit_smask: a key block of a query column; vit_smask64: a query pair of the 64-key case.
+// vit_smask: (nkb * npad) cells rank 1 (nkb = ceil(npad / 128); the kernel decodes
+// (block, query) = (u % nkb, u / nkb), same rule as vit_unfold); vit_smask64: a query pair of
+// the 64-key case.
 static bool geom_vit_smask(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
     // rounded up: a key block that starts past the mask's dim 0 (npad not a multiple of 128) has
     // its store's extra lanes dropped, which is what a padded mask needs
-    is[0] = (sz(p, false, 0, 0) + 127) / 128; is[1] = sz(p, false, 0, 1); *rank = 2; return true;
+    is[0] = ((sz(p, true, 0, 0) + 127) / 128) * sz(p, true, 0, 1);
+    *rank = 1; return true;
 }
 static bool geom_vit_smask64(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
     is[0] = sz(p, false, 0, 1);

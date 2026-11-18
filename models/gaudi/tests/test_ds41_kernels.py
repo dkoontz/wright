@@ -532,10 +532,10 @@ def test_engram_gather_and_gate(device, recipes):
     )
     g.node(
         "rg_eg_gate_f32",
-        [Xt, kvt, wt],
+        [Xt, kvt, wt, g.input("tok", (T,), I32)],
         [g.input("out", (4 * H, T), F32)],
-        struct.pack("f", 1e-20),
-    )
+        struct.pack("fi", 1e-20, 0),
+    )  # fmt: skip
     out = Run(device, recipes, g)(
         {
             "table": conv.bytes,
@@ -544,6 +544,7 @@ def test_engram_gather_and_gate(device, recipes):
             "X": X,
             "kv": kv,
             "w": w,
+            "tok": np.zeros(T, np.int32),
         },
         ["emb", "out"],
     )
@@ -1296,7 +1297,7 @@ def test_expert_product_in_parts_equals_whole(device, recipes):
 def test_engram_gate_over_gathered_slices(device, recipes):
     """eg_gate_g (kv as the ranks' row slices, all-gathered; a member per stream) equals eg_gate."""
     from resin_models_gaudi.synapse.graph import Graph
-    from resin_models_gaudi.synapse.runtime import F32
+    from resin_models_gaudi.synapse.runtime import F32, I32
 
     rng = np.random.default_rng(13)
     H, T, R = 5120, 3, 8
@@ -1309,13 +1310,16 @@ def test_engram_gate_over_gathered_slices(device, recipes):
     outs = []
     for guid, kv_in, shape in (("rg_eg_gate_f32", kv, (5 * H, T)), ("rg_eg_gate_g_f32", gathered, (C, T, R))):
         g = Graph(device, f"t_{guid}")
-        g.node(
-            guid,
-            [g.input("X", (4 * H, T), F32), g.input("kv", shape, F32), g.input("w", (4 * H,), F32)],
-            [g.input("out", (4 * H, T), F32)],
-            struct.pack("f", 1e-6),
-        )
-        outs.append(Run(device, recipes, g)({"X": X, "kv": kv_in, "w": w}, ["out"])["out"])
+        ins = [g.input("X", (4 * H, T), F32), g.input("kv", shape, F32), g.input("w", (4 * H,), F32)]
+        arrays = {"X": X, "kv": kv_in, "w": w}
+        if guid == "rg_eg_gate_f32":  # the ungathered kernel also takes the token table and the marker
+            ins.append(g.input("tok", (T,), I32))
+            arrays["tok"] = np.zeros(T, np.int32)
+            params = struct.pack("fi", 1e-6, 0)
+        else:
+            params = struct.pack("f", 1e-6)
+        g.node(guid, ins, [g.input("out", (4 * H, T), F32)], params)
+        outs.append(Run(device, recipes, g)(arrays, ["out"])["out"])
         g.destroy()
     np.testing.assert_array_equal(outs[1], outs[0])
 

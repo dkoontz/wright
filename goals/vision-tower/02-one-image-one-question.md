@@ -7,13 +7,13 @@ Requires: #1
 
 ## Acceptance criteria
 
-- [ ] Given the server serves the pinned DeepSeek model, when I POST
+- [x] Given the server serves the pinned DeepSeek model, when I POST
       /v1/chat/completions with one base64 data-URL PNG and a text question,
       then I get 200 and a text answer that correctly reflects the image
       content, with finish_reason stop.
-- [ ] Given the same request with "stream": true, when I send it, then the
+- [x] Given the same request with "stream": true, when I send it, then the
       answer arrives as SSE chunks and ends with [DONE], like a text request.
-- [ ] Given a sample image, when the operator runs the qualification script
+- [x] Given a sample image, when the operator runs the qualification script
       with its image flag pointed at the server, then the image check reports
       pass.
 

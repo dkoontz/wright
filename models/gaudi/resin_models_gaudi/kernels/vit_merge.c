@@ -14,18 +14,14 @@
 // `start` is a step column and can be negative or past the step, so a span that crosses a prefill
 // chunk boundary still merges column by column. An aligner row past the region (a fill bug) leaves
 // that column's token embedding alone rather than reading past the region.
-// tensors: 0 x (5120, T) f32 (the token embeddings)  1 align (5120, MAXLL) f32  2 delims (3, 5120)
-//          bf16 (image_start, image_newline, image_end)  3 vmeta i32 [8] | 4 out (5120, T) f32
-// index space: [40, T]: one 128-row block of one column per member.
+// tensors: 0 x (5120, T) f32 (the token embeddings)  1 align (5120, MAXLL) f32  2 delims (5120, 3)
+//          f32 (the host (3, 5120) stack of image_start, image_newline, image_end seen dim 0
+//          fastest: element (m, d) at m + 5120 * d)  3 vmeta i32 [8] | 4 out (5120, T) f32
+// index space: rank 1, (5120 / 128) * T cells; the kernel decodes the (block, column)
+// pair from the flat cell (a rank-2 space loses row blocks at member chunk boundaries;
+// see the rank-2 rule in vit_rope3.c). 40 = 5120 / 128 row blocks, the DS4.1 constant
+// (get_dim_size is unreliable on stream tensors; see vit_hsum.c).
 #include "common.h"
-
-static inline float64 delim_row(tensor delims, int row, int c)
-{
-    const int5 cc = {(c & 128), row, 0, 0, 0};
-    const float128 v =
-        convert_bfloat128_to_float128(v_bf16_ld_tnsr_b(cc, delims), SW_LINEAR);
-    return c & 64 ? v.v2 : v.v1;  // fmt: skip
-}
 
 void main(tensor x, tensor align, tensor delims, tensor vmeta, tensor out)
 {
@@ -33,10 +29,12 @@ void main(tensor x, tensor align, tensor delims, tensor vmeta, tensor out)
     const int5 end = off + get_index_space_size();
     const int tok = meta_i32(vmeta, 0), h = meta_i32(vmeta, 1);
     const int wd = meta_i32(vmeta, 2), base = meta_i32(vmeta, 3);
-    const int span = (tok >= 0 && h > 0 && wd > 0) ? h * (wd + 1) + 2 : 0;
+    const int span = (h > 0 && wd > 0) ? h * (wd + 1) + 2 : 0;  // tok < 0: the step starts mid-span
     const int last = base + h * wd;
     const int live = get_dim_size(align, 1);
-    for (int col = off[1]; col < end[1]; col++) {
+    const int nb = 5120 / 128;
+    for (int u = off[0]; u < end[0]; u++) {
+        const int blk = u % nb, col = u / nb;
         int src = col, delim = -1;
         if (span && col >= tok && col < tok + span) {
             const int t = col - tok;
@@ -53,15 +51,14 @@ void main(tensor x, tensor align, tensor delims, tensor vmeta, tensor out)
             }
         }
         const int acol = src != col ? src : col;  // the column to read (align, or x when src == col)
-        int5 oc = {128 * off[0], col, 0, 0, 0};
-        int5 ic = {128 * off[0], acol, 0, 0, 0};
+        int5 oc = {128 * blk, col, 0, 0, 0};
+        int5 ic = {128 * blk, acol, 0, 0, 0};
         for (int part = 0; part < 2; part++) {
             if (delim >= 0)
-                v_f32_st_tnsr(oc, out, delim_row(delims, delim, 128 * off[0] + 64 * part));
-            else if (src != col)
-                v_f32_st_tnsr(oc, out, v_f32_ld_tnsr_b(ic, align));
-            else
-                v_f32_st_tnsr(oc, out, v_f32_ld_tnsr_b(ic, x));
+                ic = (int5){128 * blk + 64 * part, delim, 0, 0, 0};  // delims row `delim`
+            v_f32_st_tnsr(oc, out, delim >= 0 ? v_f32_ld_tnsr_b(ic, delims)
+                          : src != col ? v_f32_ld_tnsr_b(ic, align)  // fmt: skip
+                                       : v_f32_ld_tnsr_b(ic, x));    // fmt: skip
             oc[0] += 64, ic[0] += 64;
         }
     }

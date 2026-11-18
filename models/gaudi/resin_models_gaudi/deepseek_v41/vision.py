@@ -199,8 +199,8 @@ def prepare_vision(src) -> dict[str, np.ndarray]:
     out["al.w2.b"] = f32("aligner.w2.bias")
     out["norm"] = f32("vision.norm.weight")
     out["delims"] = np.stack(
-        [src.read(f"image_{k}") for k in ("start", "newline", "end")]
-    )  # (3, 5120) bf16: the merge's delimiter slots
+        [bf16_to_f32(src.read(f"image_{k}")) for k in ("start", "newline", "end")]
+    )  # (3, 5120) f32: the merge's delimiter slots (device view (5120, 3), dim 0 = the hidden rows)
     return out
 
 

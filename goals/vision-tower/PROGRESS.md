@@ -3,6 +3,26 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-18 — Story #2 DONE: one image, one question (coordinator)
+
+Worker 6 (dispatch ctx_15a72e114c79) finished the story; this commit
+lands it. Report: `reports/story02-attempt6.md`. Evidence (verified by the
+coordinator): `evidence/story02-v6/` — non-stream 200 answering "HELLO 42"
+with finish_reason stop; SSE ending [DONE]; `check_server.py --image`
+passed with a correct image description; the Gaudi test green; `/v1/models`
+reports `supports_vision: true`. Final fixes since `5b28e03`:
+`rg_vit_merge_f32` rank-1 conversion (plus vit_unfold/vit_smask/vit_copy
+of the same index-space class), `vit.delims` layout mismatch (now an
+(LLM,3) F32 tensor end to end), vit_merge span guard at prefill-chunk
+boundaries (Rust fill writes a negative start; span keys on h/w), and the
+two rg_eg_gate_f32 test call sites.
+
+Open follow-ups (not blocking story 02): audit the old LM `geom_elem`
+rank-2 kernels for the same cell-loss class; the unused follower vision
+path in `native.build_executor` still exists.
+
+---
+
 ## 2026-11-18 — Story #2 synthesis: server boots; vit_merge is the blocker (synthesis worker)
 
 This entry folds attempts 1 to 5 (raw reports: `reports/story02-attempt{1,2,3,4,5}.md`. Do not

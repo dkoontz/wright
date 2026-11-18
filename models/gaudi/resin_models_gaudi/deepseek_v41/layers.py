@@ -261,7 +261,7 @@ def embed_graph(device: Device, dims: Dims, tokens: int, vocab: int) -> Graph:
         lg.node(
             "rg_vit_merge_f32",
             [e32, lg.input("vit.align", (LLM, MAXLL), F32),
-             lg.input("vit.delims", (3, LLM), BF16), lg.input("vit.vmeta", (8,), I32)],
+             lg.input("vit.delims", (LLM, 3), F32), lg.input("vit.vmeta", (8,), I32)],
             [merged],
         )
         e32 = merged
