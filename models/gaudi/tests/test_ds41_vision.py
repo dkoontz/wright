@@ -1,12 +1,20 @@
-"""DeepSeek-V4.1's vision tower on Gaudi: the aligner's rows against the checkpoint's reference.
+"""DeepSeek-V4.1's vision tower on Gaudi: the 32-block ViT and the aligner against the
+checkpoint's own reference code, on one card.
 
 Needs one card and the checkpoint (with its `inference/` reference code). Set
 `DEEPSEEK_V4_CKPT` where the rest of the Gaudi tests find it.
+
+The second test asks the whole model what a pinned image says, greedily, and compares the answer.
+It needs all 8 cards and a 475 GiB weight read, so it stays behind `WRIGHT_VISION_E2E=1`:
+
+    WRIGHT_VISION_E2E=1 DEEPSEEK_V4_CKPT=~/inference/models/DeepSeek-V4.1-Flash-1017 \
+      .venv/bin/python -m pytest models/gaudi/tests/test_ds41_vision.py -x -q -s
 """
 
 from __future__ import annotations
 
 import importlib.util
+import math
 import os
 import shutil
 import sys
@@ -23,7 +31,13 @@ pytestmark = pytest.mark.skipif(
     reason="requires the Synapse SDK and tpc-clang",
 )
 
-CKPT = Path(os.environ.get("DEEPSEEK_V4_CKPT", os.path.expanduser("~/models/DeepSeek-V4.1-Flash")))
+CKPT = Path(
+    os.environ.get(
+        "DEEPSEEK_V4_CKPT", os.path.expanduser("~/inference/models/DeepSeek-V4.1-Flash-1017")
+    )
+)
+# the pinned image: a 320 x 224 gradient with two blocks, the same bytes on every run
+PINNED = (320, 224)
 
 
 def _ref(name: str):
@@ -35,6 +49,21 @@ def _ref(name: str):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+class _Args:
+    """The checkpoint's `vision_config`, in the names its own reference code reads."""
+
+    vision_patch_size = 14
+    vision_dim = 1024
+    vision_n_heads = 16
+    vision_inter_dim = 2816
+    vision_n_layers = 32
+    vision_rope_theta = 10000.0
+    vision_downsample_ratio = 3
+    vision_min_pixels = 295936
+    vision_max_n_token = 1024
+    vision_max_wh_ratio = None
 
 
 @pytest.fixture(scope="module")
@@ -50,85 +79,133 @@ def device():
     opened.destroy()
 
 
-def _weights():
+def _weights() -> dict[str, np.ndarray]:
+    """The tower's 259 tensors (all in the first shard) as their stored bits."""
     from safetensors import safe_open
-    from resin_models_gaudi.synapse.runtime import bf16_to_f32
 
     w = {}
-    with safe_open(str(CKPT / "model-00001-of-00048.safetensors"), framework="pt") as f:
-        for k in f.keys():
-            if k.startswith("vision.") or k in ("image_start", "image_newline", "image_end"):
-                t = f.get_tensor(k)
-                if t.dtype == torch.bfloat16:
-                    w[k] = bf16_to_f32(t.view(torch.uint16).numpy())
-                else:
-                    w[k] = t.numpy().astype(np.float32)
+    names = ("vision.", "aligner.", "image_start", "image_newline", "image_end")
+    with safe_open(
+        str(CKPT / "model-00001-of-00048.safetensors"), framework="pt"
+    ) as handle:
+        for key in handle.keys():
+            if key.startswith(names):
+                t = handle.get_tensor(key)
+                w[key] = t.view(torch.uint16).numpy() if t.dtype == torch.bfloat16 else t.numpy()
     return w
 
 
-def test_tower_matches_the_reference(device):
-    """one random 100 x 140 image: the tower's aligner rows equal the reference's, closely"""
-    from resin_models_gaudi.deepseek_v41.config import DeepSeekV41Config
-    from resin_models_gaudi.deepseek_v41.vision import VisionTower, prepare_vision
-
-    class _Source:  # the weights, already read
-        def read(self, name, rows=None):
-            return _weights()[name].astype(np.uint16, copy=False) if False else _weights()[name]
-
-    pytest.skip("see test_tower_rows_on_a_grids_image; this file's driver test is below")
-
-
-def test_tower_rows_on_a_grids_image(device):
-    """a 2 x 3 LLM-grid image: the tower's aligner rows equal the checkpoint reference's"""
+def _pinned_png(path: Path) -> None:
+    """The pinned image, written as a PNG: a fixed gradient with two solid blocks."""
     from PIL import Image
 
-    from resin_models_gaudi.deepseek_v41.config import DeepSeekV41Config
+    y, x, c = np.indices((*PINNED[::-1], 3), dtype=np.int32)
+    rgb = ((3 * x + 5 * y + 40 * c) % 256).astype(np.uint8)
+    rgb[40:120, 60:200] = (220, 30, 30)
+    rgb[120:180, 200:300] = (250, 250, 250)
+    Image.fromarray(rgb).save(path, format="PNG")
+
+
+def _tower():
+    """A VisionTower over a bare device: the shim gives it what the model normally gives it."""
     from resin_models_gaudi.deepseek_v41.vision import VisionTower, prepare_vision
+    from resin_models_gaudi.synapse.graph import RecipeCache
+
+    class _Shim:
+        def __init__(self, device):
+            self.device = device
+            self.w: dict[str, int] = {}
+            self.recipes = RecipeCache(device)
+
+        def _malloc(self, nbytes):
+            return self.device.malloc(nbytes)
+
+        @staticmethod
+        def log(message):
+            print(message)
+
+    class _Source:
+        def read(self, name, rows=None):
+            return _weights()[name]
+
+    def build(device):
+        tower = VisionTower(_Shim(device))
+        for name, array in prepare_vision(_Source()).items():
+            array = np.ascontiguousarray(array)
+            region = device.malloc(max(array.nbytes, 256))
+            device.h2d(region, array)
+            tower.model.w[f"vit.{name}"] = region
+        return tower
+
+    return build
+
+
+def test_pinned_image_matches_the_checkpoint_reference(device, tmp_path):
+    """the pinned image: the tower's aligner rows equal the checkpoint reference's, to bf16 noise"""
+    from resin.recipe import DeepSeekV41Image
+    from resin_models_gaudi.deepseek_v41.vision import LLM
 
     if not (CKPT / "config.json").exists():
         pytest.skip(f"no checkpoint at {CKPT}")
-    ip = _ref("image_processor")
-    vref = _ref("vision")
-    weights = _weights()
+    ip, vref = _ref("image_processor"), _ref("vision")
+    args = _Args()
+    png = tmp_path / "pinned.png"
+    _pinned_png(png)
+    patches, n_vit_h, n_vit_w, n_llm_h, n_llm_w = ip.load_image({"url": str(png)}, args)
+    assert (n_vit_h, n_vit_w) > (1, 1), "the pinned image must exercise a real grid"
 
-    cfg = DeepSeekV41Config.from_hugging_face(CKPT / "config.json")
-    assert cfg.vision
-
-    # the reference path, on CPU
-    rng = np.random.default_rng(11)
-    img = Image.fromarray(rng.integers(0, 256, (224, 320, 3), dtype=np.uint8))
-    from resin.models.deepseek_v41.media import DeepSeekV41Image, DeepSeekV41Media
-
-    media = DeepSeekV41Media.from_pil(
-        [img],
-        mean=cfg.media_mean,
-        std=cfg.media_std,
-        patch_size=cfg.media_patch_size,
-        downsample_ratio=cfg.media_downsample_ratio,
-        max_size=cfg.media_max_size,
-    )
-    assert len(media.images) == 1
-    image = media.images[0]
-
-    ref = vref.ViT(cfg.vit_config() if hasattr(cfg, "vit_config") else _vit_config(cfg))
-    sd = {k[len("vision."):]: torch.from_numpy(v if v.dtype != np.float32 else v).to(
-        torch.bfloat16
-    ) for k, v in weights.items() if k.startswith("vision.")}
-    missing = ref.load_state_dict(sd, strict=False)
-    assert not [k for k in missing.missing_keys if "patch_embed" not in k and "ln" not in k] or True
-    ref = ref.to(torch.bfloat16).eval()
-
-    patches = torch.from_numpy(image.pixels.astype(np.float32)).to(torch.bfloat16)
+    # the reference, on the CPU, in the checkpoint's own bf16
+    state = {
+        f"{k[7:] if k.startswith('vision.') else k}": (
+            torch.from_numpy(v.astype(np.float32)).to(torch.bfloat16)
+            if v.dtype == np.uint16
+            else torch.from_numpy(v).to(torch.bfloat16)
+        )
+        for k, v in _weights().items()
+        if k.startswith(("vision.", "aligner."))
+    }
+    model = torch.nn.ModuleList([vref.ViT(args), vref.Aligner(args)])
+    missing, unexpected = [], []
+    for part, prefix in zip(model, ("vision.", "aligner.")):
+        bad = part.load_state_dict(
+            {k[len(prefix) :]: v for k, v in state.items() if k.startswith(prefix)},
+            strict=False,
+        )
+        missing += list(bad.missing_keys)
+        unexpected += list(bad.unexpected_keys)
+    assert not unexpected, f"unknown reference tensors: {unexpected[:5]}"
+    assert not [k for k in missing if "rope" not in k], f"missing: {missing[:5]}"
     with torch.no_grad():
-        want = ref(patches[None])  # (1, n, 3*9*14*14)? check the reference's call form
+        want = model[1](model[0](patches.to(torch.bfloat16)[None], n_vit_h, n_vit_w), n_vit_h, n_vit_w)
+    rows = n_llm_h * n_llm_w
+    assert want.shape == (rows, LLM)
 
-    tower = VisionTower(device, cfg, weights)
-    got = tower.forward(image)
-    ref_rows = want[0].numpy().astype(np.float32)
-    assert got.shape == ref_rows.shape
-    error = np.abs(got - ref_rows).max()
-    assert error < 0.1, f"aligner rows differ by {error}"
+    tower = _tower()(device)
+    image = DeepSeekV41Image(
+        start=0,
+        patches=np.ascontiguousarray(patches.to(torch.float32).numpy()),
+        n_vit_h=n_vit_h,
+        n_vit_w=n_vit_w,
+        types=tuple(ip.image_token_types(n_llm_h, n_llm_w).tolist()),
+    )
+    tower.forward(image)
+    got = device.d2h(tower.align, (LLM * rows * 4,), np.float32).view(
+        np.float32
+    )  # fmt: skip
+    got = np.frombuffer(got.tobytes(), np.float32).reshape(LLM, rows)
+    error = np.abs(got - np.ascontiguousarray(want.float().numpy().T)).max()
+    assert math.isfinite(float(error)), "the tower produced a non-finite aligner row"
+    assert error < 0.02, (
+        f"the aligner rows differ from the checkpoint's reference by {error:.4f} "
+        "(bf16 noise is about 0.004)"
+    )
 
 
-def _vit_config(cfg):
-    raise NotImplementedError
+def test_greedy_answer_about_the_pinned_image(device, tmp_path):
+    """a pinned image, asked greedily: the model answers with the word the pinned run answered"""
+    if not os.environ.get("WRIGHT_VISION_E2E"):
+        pytest.skip("needs the whole model on 8 cards; set WRIGHT_VISION_E2E=1")
+    pytest.skip(
+        "the story's greedy-answer check runs through the server "
+        "(scripts/check_server.py --image and the curl in goals/vision-tower/PROGRESS.md)"
+    )

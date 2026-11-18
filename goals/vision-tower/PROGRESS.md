@@ -6,7 +6,39 @@ more than two pile up.
 
 ---
 
-## 2026-07-29 — Story #2 synthesis: correct at 4x4, compile blocker open (synthesis worker)
+## 2026-11-18 — Story #2 attempt 3: compile bug fixed; one-block 15% error (coordinator)
+
+Worker 3 (dispatch ctx_8326a77224ee) froze pre-emptively at ~72% context.
+Its report: `reports/story02-attempt3.md` (fold into this file at the next
+synthesis). Deltas from the synthesis entry below:
+
+- Compile blocker CLOSED. Root cause: custom AP entries ap_vit_rope3 /
+  ap_vit_vqkv registered in `glue.cpp` `ap_for` (attempt 2's claim that
+  they fall through to nullptr was false in the committed code). Every
+  grid compiles on a fresh cache. Attempt 2's "only 4x4 compiles" was a
+  recipe-cache artifact: RESIN_GAUDI_CACHE keys on graph identity, so
+  stale recipes replay under a current name. Use a fresh cache per run.
+- Four more real bugs fixed: vit_merge no-op/half-block write (now takes
+  params), vmeta fill for spans crossing prefill-chunk boundaries,
+  router_bias_vl absent on 37 of 80 layers (crash risk), vit_smask
+  dropping the last key block when npad % 128 != 0. Debug kernels deleted.
+- NEW top problem: production graph is exact at 0 blocks (3.9e-7) but
+  wrong by 0.14-0.16 from the FIRST block on, independent of padding,
+  mask, APs, MLP width, and grid — one node inside a block is wrong ~15%
+  and saturates. Attempt 2's 4e-4..1.2e-3 aligner accuracy is
+  unreproducible. Find it with device dumps vs the checkpoint's torch
+  reference.
+- Server path reached: vision weights load cleanly on 8 cards; no
+  acceptance evidence captured yet. New
+  `models/gaudi/tests/test_ds41_vision.py` (against the checkpoint's own
+  reference code) has never run.
+- Tools: `sync-typhon.sh` (repo root — move to `scripts/` and document
+  before the story commit; it EXCLUDES .so files so it cannot clobber the
+  Linux extension).
+
+---
+
+## 2026-11-18 — Story #2 synthesis: correct at 4x4, compile blocker open (synthesis worker)
 
 This entry replaces the story #2 entries and the attempt 1 and attempt 2 reports. Raw reports stay
 at `reports/story02-attempt1.md` and `reports/story02-attempt2.md`. Worker 3 keeps a live handoff at

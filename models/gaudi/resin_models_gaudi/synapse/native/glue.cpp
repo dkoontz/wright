@@ -501,15 +501,12 @@ static bool geom_vit_merge(const HabanaKernelParams* p, uint64_t is[5], uint32_t
 }
 // vit_smask: a key block of a query column; vit_smask64: a query pair of the 64-key case.
 static bool geom_vit_smask(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
-    is[0] = sz(p, false, 0, 0) / 128; is[1] = sz(p, false, 0, 1); *rank = 2; return true;
+    // rounded up: a key block that starts past the mask's dim 0 (npad not a multiple of 128) has
+    // its store's extra lanes dropped, which is what a padded mask needs
+    is[0] = (sz(p, false, 0, 0) + 127) / 128; is[1] = sz(p, false, 0, 1); *rank = 2; return true;
 }
 static bool geom_vit_smask64(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
     is[0] = sz(p, false, 0, 1);
-    *rank = 1; return true;
-}
-// vit_dump4: a column of the source's dim 1
-static bool geom_vit_dump4(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
-    is[0] = sz(p, true, 0, 1);
     *rank = 1; return true;
 }
 static GeomFn geom_for(const char* n) {
@@ -526,8 +523,6 @@ static GeomFn geom_for(const char* n) {
     if (is("vit_merge")) return geom_vit_merge;
     if (is("vit_copy")) return geom_vit_copy;
     if (is("vit_dump")) return geom_vit_dump;
-    if (is("vit_dump3")) return geom_vit_dump;
-    if (is("vit_dump4")) return geom_vit_dump4;
     if (is("vit_hsum")) return geom_vit_hsum;
     if (is("moe_route_vl")) return geom_moe_route_vl;
     if (is("vit_zero")) return geom_vit_zero;
@@ -616,10 +611,9 @@ static void ap_kv_gather(const HabanaKernelParams*, HabanaKernelInstantiation* i
     amap(o, 0, 0, 256, 0, 255); amap(o, 1, 1, 32, 0, 31); amap(o, 2, 2, 1, 0, 0);
 }
 
-// vit_qap: the shared access pattern of the three. The qkv input is declared fully accessed
-// (its rows depend on the base param, which node geometry cannot read back); the bf16 output
-// is (64, tokens, heads, 1): dim0's 64 lanes and the head pair 2j, 2j+1 per store.
-static void ap_vit_qap(const HabanaKernelParams* p, HabanaKernelInstantiation* inst, int nq) {
+// vit_qap: the shared access pattern of the three. UNUSED: see ap_for. It compiles into the
+// library only to record what the kernels touch; synGraphCompile rejects it (status 26).
+[[maybe_unused]] static void ap_vit_qap(const HabanaKernelParams* p, HabanaKernelInstantiation* inst, int nq) {
     const int rows = int(sz(p, true, 0, 0)), n2 = int(sz(p, true, 0, 1)) / 2;
     for (int t = 0; t < nq; t++) {
         TensorAccessPattern& w = inst->inputTensorAccessPattern[t];
@@ -632,10 +626,10 @@ static void ap_vit_qap(const HabanaKernelParams* p, HabanaKernelInstantiation* i
     amap(o, 0, 0, 0, 0, 127);
     amap(o, 1, 0, n2, 0, n2 - 1);
 }
-static void ap_vit_rope3(const HabanaKernelParams* p, HabanaKernelInstantiation* inst) {
+[[maybe_unused]] static void ap_vit_rope3(const HabanaKernelParams* p, HabanaKernelInstantiation* inst) {
     ap_vit_qap(p, inst, 3);
 }
-static void ap_vit_vqkv(const HabanaKernelParams* p, HabanaKernelInstantiation* inst) {
+[[maybe_unused]] static void ap_vit_vqkv(const HabanaKernelParams* p, HabanaKernelInstantiation* inst) {
     ap_vit_qap(p, inst, 1);
 }
 // attn_slot_q
@@ -707,8 +701,9 @@ static void ap_mx4_dec(const HabanaKernelParams* p, HabanaKernelInstantiation* i
 static void ap_mx4_decs(const HabanaKernelParams* p, HabanaKernelInstantiation* inst) { ap_mx4(p, inst, true); }
 
 static ApFn ap_for(const char* n) {
-    if (strcmp(n, "vit_rope3") == 0) return ap_vit_rope3;
-    if (strcmp(n, "vit_vqkv") == 0) return ap_vit_vqkv;
+    // vit_rope3 and vit_vqkv deliberately have no entry here: their custom access patterns
+    // (ap_vit_qap below) make synGraphCompile fail with status 26, and the default allRequired
+    // pattern is both correct and numerically identical. Keep them falling through.
     if (strcmp(n, "mx4_dec") == 0) return ap_mx4_dec;
     if (strcmp(n, "mx4_decs") == 0) return ap_mx4_decs;
     if (strcmp(n, "x8_copy") == 0) return ap_x8_copy;

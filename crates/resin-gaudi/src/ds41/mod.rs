@@ -827,9 +827,12 @@ pub fn fill_tokens(
         // grid, and the first aligner row (-1: no image starts in this step)
         let mut v = [-1i64, 0, 0, 0];
         'image: for &(start, h, w_, base) in &model.media {
+            // the whole span, not just its first column: a span that crosses a chunk boundary
+            // merges from the chunk it started in too (the merge reads the same table)
+            let span = h * (w_ + 1) + 2;
             for k in 0..r_count {
                 let (column, pos0, real) = (rows.column[k], rows.pos0[k], rows.real[k]);
-                if start >= pos0 && start < pos0 + real {
+                if start < pos0 + real && start + span > pos0 {
                     v = [column + start - pos0, h, w_, base];
                     break 'image;
                 }
@@ -837,6 +840,9 @@ pub fn fill_tokens(
         }
         for (j, &x) in v.iter().enumerate() {
             w.set(tables.vmeta, j, x);
+        }
+        for j in v.len()..8 {
+            w.set(tables.vmeta, j, 0);
         }
     }
     Ok(())

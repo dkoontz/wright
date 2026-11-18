@@ -361,8 +361,15 @@ def prepare_layer(
     _hc(src, p, "ffn", "hcf", out)
     out["router"] = kperm(src.read(f"{p}.ffn.gate.weight"))
     out["router_bias"] = _f32(src, f"{p}.ffn.gate.bias")
-    if cfg.vision:  # the second routing bias of image-span tokens (noaux_tc_for_vl)
-        out["router_bias_vl"] = _f32(src, f"{p}.ffn.gate.bias_vl")
+    if cfg.vision:
+        # the second routing bias of the image-span tokens (inference/model.py:821,
+        # noaux_tc_for_vl). The checkpoint carries it on some layers only; the rest route
+        # image tokens with their plain bias, as the reference's `bias_vl is None` path does.
+        out["router_bias_vl"] = (
+            _f32(src, f"{p}.ffn.gate.bias_vl")
+            if f"{p}.ffn.gate.bias_vl" in src.meta
+            else out["router_bias"]
+        )
     sh = f"{p}.ffn.shared_experts"
     _put_mx8(
         out,

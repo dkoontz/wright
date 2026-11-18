@@ -1,66 +1,68 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright Aaron Botsis
-// DeepSeek-V4.1 vision: the embedding graph's cast embeddings with one image's token span merged in.
-// The span is the reference's layout (inference/image_processor.py image_token_types): a start slot,
-// then nllm_h rows of nllm_w IMAGE slots and a newline slot, and an end slot; IMAGE slots take
-// aligner rows in reading order and the other slots take the three learned delimiter embeddings.
-// meta[0] is the span's chunk-relative first column (-1: no image in this step, so every column is a
-// plain copy); every other column copies through (the fill guarantees the span lies inside the
-// chunk, so only the bound check remains).
-// tensors: 0 e (5120, T) f32  1 align (5120, L) f32  2 delimiters (3, 5120) bf16 [start, newline,
-//          end]  3 meta (8,) i32 [column, nllm_h, nllm_w, aligner row base, ..] | 4 out (5120, T) f32
-// index space: [40, T]
+// DeepSeek-V4.1 vision: merge one image's aligner rows into the token embeddings (the reference's
+// merge_image_embeddings, inference/model.py:1231). The step's token table carries the image marker
+// at every span column; the span's layout is the reference's image_token_types (inference/
+// image_processor.py:132), and it is the token TYPES, not the marker, that picks a column's vector:
+//
+//   [IMAGE_START] + ([IMAGE] * W + [IMAGE_NEW_LINE]) * H + [IMAGE_END]
+//
+// so a span is H * (W + 1) + 2 columns: column 0 the image_start vector, the last column the
+// image_end vector, one image_newline vector at the end of each of the H rows, and the rest the
+// aligner's rows in reading order (row r, column c of the aligned grid at align row base + r * W + c).
+// vmeta = (start column, H, W, base) comes from the step fill (start < 0: no image in this step).
+// `start` is a step column and can be negative or past the step, so a span that crosses a prefill
+// chunk boundary still merges column by column. An aligner row past the region (a fill bug) leaves
+// that column's token embedding alone rather than reading past the region.
+// tensors: 0 x (5120, T) f32 (the token embeddings)  1 align (5120, MAXLL) f32  2 delims (3, 5120)
+//          bf16 (image_start, image_newline, image_end)  3 vmeta i32 [8] | 4 out (5120, T) f32
+// index space: [40, T]: one 128-row block of one column per member.
 #include "common.h"
 
-void main(tensor e, tensor align, tensor delims, tensor meta, tensor out)
+static inline float64 delim_row(tensor delims, int row, int c)
+{
+    const int5 cc = {(c & 128), row, 0, 0, 0};
+    const float128 v =
+        convert_bfloat128_to_float128(v_bf16_ld_tnsr_b(cc, delims), SW_LINEAR);
+    return c & 64 ? v.v2 : v.v1;  // fmt: skip
+}
+
+void main(tensor x, tensor align, tensor delims, tensor vmeta, tensor out)
 {
     const int5 off = get_index_space_offset();
     const int5 end = off + get_index_space_size();
-    const int H = get_dim_size(e, 0), T = get_dim_size(e, 1);
-    int5 mc = {0, 0, 0, 0, 0};
-    const int start = s_i32_ld_g(gen_addr(mc, meta));
-    int h = 0, w = 0, base = 0, span = 0;
-    if (start >= 0) {
-        mc[0] = 1;
-        h = s_i32_ld_g(gen_addr(mc, meta));
-        mc[0] = 2;
-        w = s_i32_ld_g(gen_addr(mc, meta));
-        mc[0] = 3;
-        base = s_i32_ld_g(gen_addr(mc, meta));
-        span = h * (w + 1) + 2;
-    }
+    const int tok = meta_i32(vmeta, 0), h = meta_i32(vmeta, 1);
+    const int wd = meta_i32(vmeta, 2), base = meta_i32(vmeta, 3);
+    const int span = (tok >= 0 && h > 0 && wd > 0) ? h * (wd + 1) + 2 : 0;
+    const int last = base + h * wd;
+    const int live = get_dim_size(align, 1);
     for (int col = off[1]; col < end[1]; col++) {
-        const int j = start >= 0 ? col - start : -1;
-        int d = -1, row = -1;
-        if (j >= 0 && j < span && col < T) {
-            d = 0;
-            if (j == span - 1)
-                d = 2;
-            else if (j > 0) {
-                const int r = (j - 1) / (w + 1), c = (j - 1) % (w + 1);
-                if (c == w)
-                    d = 1;  // the newline slot
-                else
-                    row = base + r * w + c;
+        int src = col, delim = -1;
+        if (span && col >= tok && col < tok + span) {
+            const int t = col - tok;
+            if (t == 0)
+                delim = 0;
+            else if (t == span - 1)
+                delim = 2;
+            else {
+                const int q = t - 1, r = q / (wd + 1), c = q % (wd + 1);
+                if (c >= wd)
+                    delim = 1;
+                else if (base + r * wd + c < last && last <= live)
+                    src = base + r * wd + c;
             }
         }
-        for (int i = 128 * off[0]; i < end[0] * 128; i += 128) {
-            if (row >= 0) {
-                int5 c = {i, row, 0, 0, 0};
-                v_f32_st_tnsr((int5){i, col, 0, 0, 0}, out, v_f32_ld_tnsr_b(c, align));
-                c[0] += 64;
-                v_f32_st_tnsr((int5){i + 64, col, 0, 0, 0}, out, v_f32_ld_tnsr_b(c, align));
-            } else if (d >= 0) {
-                const bfloat128 q = v_bf16_ld_tnsr_b((int5){i, d, 0, 0, 0}, delims);
-                const float128 v = convert_bfloat128_to_float128(q, SW_LINEAR);
-                v_f32_st_tnsr((int5){i, col, 0, 0, 0}, out, v.v1);
-                v_f32_st_tnsr((int5){i + 64, col, 0, 0, 0}, out, v.v2);
-            } else {
-                int5 c = {i, col, 0, 0, 0};
-                v_f32_st_tnsr(c, out, v_f32_ld_tnsr_b(c, e));
-                c[0] += 64;
-                v_f32_st_tnsr(c, out, v_f32_ld_tnsr_b(c, e));
-            }
+        const int acol = src != col ? src : col;  // the column to read (align, or x when src == col)
+        int5 oc = {128 * off[0], col, 0, 0, 0};
+        int5 ic = {128 * off[0], acol, 0, 0, 0};
+        for (int part = 0; part < 2; part++) {
+            if (delim >= 0)
+                v_f32_st_tnsr(oc, out, delim_row(delims, delim, 128 * off[0] + 64 * part));
+            else if (src != col)
+                v_f32_st_tnsr(oc, out, v_f32_ld_tnsr_b(ic, align));
+            else
+                v_f32_st_tnsr(oc, out, v_f32_ld_tnsr_b(ic, x));
+            oc[0] += 64, ic[0] += 64;
         }
     }
 }

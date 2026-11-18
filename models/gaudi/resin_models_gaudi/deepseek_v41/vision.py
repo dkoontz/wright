@@ -141,7 +141,7 @@ def build_graph(device, n_h: int, n_w: int) -> Graph:
             struct.pack("fi", EPS, 1),
         )  # fmt: skip
         mlp = gemm(norm(x1, p + "n2"), DIM, p + "w1", 2 * INTER)
-        u = g.tensor((INTER, n), F32)
+        u = g.tensor((INTER, npad), F32)
         g.node("rg_vit_swiglu32_f32", [mlp], [u], struct.pack("i", INTER))
         mlp_out = gemm(u, INTER, p + "w2", DIM)
         x = g.tensor((DIM, npad), F32)
