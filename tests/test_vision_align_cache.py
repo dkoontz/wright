@@ -43,6 +43,14 @@ def test_the_image_key_is_the_image_content_digest() -> None:
     assert "return image.digest" in body, "the key is not the image's content digest"
 
 
+def test_the_lru_container_supports_the_calls_the_paths_make() -> None:
+    # the first cache hit called dict.move_to_end on a plain dict and aborted the step
+    # (story 07, fix1 V2; reports/story07-align-cache.md)
+    assert "OrderedDict" in VISION.split("class VisionTower")[0], "OrderedDict is not imported"
+    init = _source(VISION, "VisionTower", "__init__")
+    assert "self._lru: OrderedDict[str, int] = OrderedDict()" in init
+
+
 def test_the_rust_image_exposes_a_digest_of_its_pixels_and_grid() -> None:
     assert "digest: String" in PAYLOAD
     assert "fn digest(&self) -> &str" in PAYLOAD

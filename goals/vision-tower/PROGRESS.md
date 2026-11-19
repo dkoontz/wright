@@ -2,6 +2,19 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-19 — Story 07 align cache FAILS on cards: first hit crashes (worker, task_8d838e2a5cbd)
+
+Repo 8eb80db, purge boot on typhon (352 compiled / 0 cached, ready 20 min 30 s,
+maturin rebuilt in 12 s). V1 cold PASS: red42 +1 image per rank, +6.50 s
+seconds (incl. the one-time 32x64 tower compile), answer right. V2, the first
+cache hit, returned HTTP 500 and killed the server: `AttributeError: 'dict'
+object has no attribute 'move_to_end'`. `VisionTower._lru` is a plain `dict`
+(vision.py:283); the hit path calls `move_to_end`, which only
+`collections.OrderedDict` has. The CPU guards read the source and never run
+the cache, so they missed it. V3-V8 not run. Fix: import OrderedDict, one
+line; then re-verify the full V table. Cards freed at 768 MiB. The pre-written
+CHANGELOG claim is reverted. `reports/story07-align-cache.md`,
+`evidence/story07/fix1/`.
 ## 2026-11-19 — Story 07 verify attempt 2: worker 20, short ordered spec (coordinator)
 
 Worker 19 stalled before touching typhon (policy: stopped; cards confirmed free by the

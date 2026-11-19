@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import struct
 import time
+from collections import OrderedDict
 
 import numpy as np
 
@@ -279,8 +280,9 @@ class VisionTower:
         self.abuf = model._malloc(ABUF_BYTES)  # the final aligner GEMM's staging buffer (ABUF_COLS)
         # the align cache: MAX_ALIGN_ROWS staged rows (160 MiB) and its content keys, row 1024 * slot
         self.slots = model._malloc(MAX_ALIGN_ROWS * LLM * 4)
-        # content key -> slot, in least- to most-recently-used order
-        self._lru: dict[str, int] = {}
+        # content key -> slot, in least- to most-recently-used order (OrderedDict: the hit path
+        # calls move_to_end, which a plain dict lacks; story 07)
+        self._lru: OrderedDict[str, int] = OrderedDict()
         # cumulative: repeats served from the cache, tower launches, and the seconds in those
         # launches (the cache's copies are not tower work, so they are not in the seconds)
         self._cache_hits, self._tower_launches, self._tower_seconds = 0, 0, 0.0

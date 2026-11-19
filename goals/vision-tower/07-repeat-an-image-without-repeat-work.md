@@ -29,3 +29,13 @@ or skip the tower when the span is fully resident) was NOT implemented, per
 the run plan. It sizes at ~0.22 s of device time per repeat call, ~25% of a
 repeat's wall time. Why an identical prompt never registers a prefix-cache hit
 at all is an open question for the same fix round.
+
+## Result (align cache on cards, 2026-11-19): FAIL — crashes on the first hit
+
+Repo 8eb80db, purge boot (`reports/story07-align-cache.md`,
+`evidence/story07/fix1/`). The cold path works (V1: +1 image per rank, answer
+right). The first cache hit (V2) raises `AttributeError: 'dict' object has no
+attribute 'move_to_end'` and kills the server: `VisionTower._lru` is a plain
+`dict` (vision.py:283), but the hit path calls `move_to_end`, which only
+`collections.OrderedDict` has. The CPU guards read the source instead of
+running the cache, so they stayed green. One import fixes it; V3-V8 never ran.
