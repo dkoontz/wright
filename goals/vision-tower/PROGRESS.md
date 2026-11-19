@@ -13,7 +13,10 @@ workspace ALIASES the persistent align region's first ~8 MB — the same padded-
 class, likely an aligner GEMM sized for a far larger token count. The server run is the
 only faithful witness, so boot 1 of 2 (purge + full compile) started 05:44:33 UTC. If
 step 3 still shows the last-image signature, the worker reports with the sentinel
-witness rather than burning boot 2. CPU checks green (pytest 14, ruff, ty, clippy; no
+witness rather than burning boot 2. The geom_* audit found 15 kernels reading an
+INPUT maxSizes; `vit_hsum` and `vit_smask64` read one where the operand is a graph
+intermediate in the tower — same class as vit_copy was, candidates for a follow-up
+story. CPU checks green (pytest 14, ruff, ty, clippy; no
 Rust touched). The purge script ran for real: cache + ~/.cache/resin/gaudi renamed with
 a manifest.
 
