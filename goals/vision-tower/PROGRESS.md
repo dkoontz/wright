@@ -3,6 +3,32 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-19 — Story 04 card verification FAILS; suspect stale recipe replay (worker 14 + coordinator)
+
+Worker 14 (ctx_e0963238b0df) verified on cards: step 1 rebuild proof PASS (maturin
+exit 0, `_resin.abi3.so` 02:44:25, fixed tree confirmed), step 2 single image PASS,
+step 3 two-image FAIL — 'blue, HELLO 99' twice, pass 1's bug verbatim; step 4 shows
+answers track the request's LAST image (no caching); step 5 three-image garble
+identical to pass 1. Report `reports/story04-card-verify.md`, evidence
+`evidence/story04/`. Server stopped clean; cards free. NOT committed as a story pass.
+
+Coordinator's diagnosis from the raw log: the boot said '12 compiled, 340 FROM THE
+CACHE' despite a fresh `$HERE/cache` — 340 hits cannot come from a renamed-away dir.
+PROGRESS's typhon notes say `~/.cache/resin/gaudi` is a SHARED kernel cache that
+serve.sh's cache rename does not touch. The wrong answers exactly reproduce the OLD
+kernel signature (every span shows the last image: old vit_copy always writes row 0;
+old vit_merge reads only words 0..3). A NEW-kernel failure where vbase reads 0 would
+instead show later spans as zero rows, not as the last image's content. Hypothesis:
+the recipe/kernel cache key ignores kernel .c source, so stale compiled graphs
+replayed and the new code never ran on device.
+
+Worker 14 re-tasked (follow-up ctx_b76aa321d05b): inventory the cache paths and the
+recipe identity's key inputs; discriminator boot with ALL caches purged (boot must
+show a real full compile); rerun steps 2-3; PASS means the cache key is the real bug
+(propose fix, don't implement) and story 04 closes in that boot; FAIL means a
+device-side vit.align witness to separate vbase-not-reaching from merge-not-decoding.
+Budget 3 boots.
+
 ## 2026-11-19 — Cards freed; worker 14 verifies story 04 on 8 cards (coordinator)
 
 The user stopped the other inference traffic; typhon's 8 cards are free and the server is

@@ -21,14 +21,30 @@ Requires: #2
       it, the merge scanning that list, and no several-image refusal in the
       runner's plan check.
 
-Card verification pending: the three live-server criteria above need the cards.
-The Rust change means the deploy must run the maturin rebuild first
-(`reports/story04-multimage-fix.md`, "Card verification checklist").
+Card verification run 2026-11-19: FAIL on the live server, even after the
+maturin rebuild. The single-image path is unchanged; a two-image request still
+answers with the last image twice. See `reports/story04-card-verify.md` for
+the evidence and the diagnosis.
 
 ## Result (validation pass 1, 2026-11-19)
 
 FAIL on the live server. The request 200s with the right token budget, but the
 model sees only the last image: `rg_vit_copy_f32` (vision.py:163) always copies
 the aligner output to region row 0, so each image overwrites the previous one,
-while `Vision.meta` assigns distinct base rows. Fixed in code
-(`reports/story04-multimage-fix.md`); card verification pending.
+while `Vision.meta` assigns distinct base rows. A fix was written
+(`reports/story04-multimage-fix.md`), but the card run says it does not work:
+see the next section.
+
+## Result (card verification, 2026-11-19)
+
+FAIL. Synced the tree, rebuilt the Rust extension on typhon (exit 0), started
+the server, and checked the steps. Step 2 (single image, red42) passed, so the
+base path is intact. Step 3 (red42 then blue99) failed: the answer was "blue,
+HELLO 99" twice, the pre-fix bug. The stop rule fired and steps 6-12 were not
+sent. Two extra probes showed the answers follow the request's last image,
+so nothing is cached — the live path is still wrong although the new kernel,
+the new `vit.vbase` upload and the new Rust media table all ran. Evidence and
+diagnosis: `reports/story04-card-verify.md`,
+`evidence/story04/`. Next: a device-side witness on a two-image step to
+separate "`vbase` never reaches the kernel" from "the merge reads the group
+table wrong".
