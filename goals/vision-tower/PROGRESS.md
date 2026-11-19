@@ -2,6 +2,14 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-19 — Story 12 published (docs/vision-examples.md), committed 49c3af9 (worker 21)
+
+Three images in docs/images/ (sha256-verified), one full curl example, the story 04
+two-image example, verbatim answers cited to validation-pass1, story 04 verify5, and
+story 07 fix3 (build b8c4813), and a re-run-and-judge note. One criterion stays open by
+design: a developer runs it on their own server (needs a card window). Done: 01-07, 09,
+11, 12. Open: 08, 10, 13 (preflight in progress, matrix queued), 14 (parked).
+
 ## 2026-11-19 — Story 13 preflight attempt 2 (worker 22); worker 20 stalled clean (coordinator)
 
 Worker 20 stalled mid-read with the tree clean (policy: stopped, fresh worker). Worker 22
