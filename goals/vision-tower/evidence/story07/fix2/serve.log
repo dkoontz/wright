@@ -1,0 +1,204 @@
+11:42:17 INFO model: DeepSeek-V4.1-Flash from /mnt/inference/models/DeepSeek-V4.1-Flash-1017, preset deepseek_v41-gaudi2
+11:42:17 INFO settings: RESIN_GAUDI_CACHE=/mnt/inference/wright-vision/ds4.1/cache HABANA_LOGS=/mnt/inference/wright-vision/ds4.1/logs/synapse
+11:42:19 INFO kernels:  74%  196/264 kernels, slowest rank 0 at 0%, waits for the kernel build of another process
+11:42:30 WARNING rank 1: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+11:42:30 WARNING rank 6: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+11:42:30 WARNING rank 5: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+11:42:30 WARNING rank 7: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+11:42:30 WARNING rank 3: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+11:42:30 WARNING habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+11:42:30 WARNING rank 2: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+11:42:30 WARNING rank 4: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+11:42:37 INFO cards: modules 0,1,2,3,4,5,6,7
+11:42:37 INFO KV pool: at most 32 GiB per card, 258 GiB in total, from 95 GiB free and 59 GiB of weights per card
+11:42:39 INFO kernels done in 20 s
+11:42:39 INFO weights:   0%  0.0/59.4 GiB per card, slowest rank 0 at 0%
+11:42:48 INFO weights:   5%  3.2/59.4 GiB per card, 359 MiB/s, about 2 min 40 s left, estimated, slowest rank 0 at 5%, layer 1 of 40
+11:43:00 INFO layer 0 in 14 s
+11:43:18 INFO weights:   9%  5.1/59.4 GiB per card, 134 MiB/s, about 6 min 55 s left, estimated, slowest rank 0 at 9%, layer 2 of 40
+11:43:48 INFO weights:  11%  6.5/59.4 GiB per card, 96 MiB/s, about 9 min 24 s left, estimated, slowest rank 7 at 11%, layer 2 of 40
+11:44:18 INFO weights:  14%  8.2/59.4 GiB per card, 84 MiB/s, about 10 min 23 s left, estimated, slowest rank 6 at 13%, layer 2 of 40
+11:44:48 INFO weights:  16%  9.6/59.4 GiB per card, 76 MiB/s, about 11 min 09 s left, estimated, slowest rank 7 at 15%, layer 2 of 40
+11:45:18 INFO weights:  18%  10.9/59.4 GiB per card, 70 MiB/s, about 11 min 51 s left, estimated, slowest rank 7 at 18%, layer 2 of 40
+11:45:48 INFO weights:  21%  12.3/59.4 GiB per card, 67 MiB/s, about 12 min 05 s left, estimated, slowest rank 7 at 20%, layer 2 of 40
+11:46:18 INFO weights:  23%  13.8/59.4 GiB per card, 64 MiB/s, about 12 min 07 s left, estimated, slowest rank 7 at 22%, layer 2 of 40
+11:46:48 INFO weights:  25%  15.1/59.4 GiB per card, 62 MiB/s, about 12 min 11 s left, estimated, slowest rank 7 at 25%, layer 2 of 40
+11:47:18 INFO weights:  28%  16.5/59.4 GiB per card, 61 MiB/s, about 12 min 05 s left, estimated, slowest rank 7 at 27%, layer 2 of 40
+11:47:25 INFO layer 1 in 265 s
+11:47:41 INFO layer 2 in 16 s
+11:47:48 INFO weights:  30%  17.6/59.4 GiB per card, 58 MiB/s, about 12 min 13 s left, estimated, slowest rank 0 at 30%, layer 4 of 40
+11:48:00 INFO layer 3 in 19 s
+11:48:18 INFO weights:  31%  18.5/59.4 GiB per card, 56 MiB/s, about 12 min 29 s left, estimated, slowest rank 0 at 31%, layer 5 of 40
+11:48:20 INFO layer 4 in 20 s
+11:48:41 INFO layer 5 in 21 s
+11:48:48 INFO weights:  34%  20.3/59.4 GiB per card, 56 MiB/s, about 11 min 52 s left, estimated, slowest rank 0 at 34%, layer 7 of 40
+11:49:01 INFO layer 6 in 21 s
+11:49:18 INFO weights:  36%  21.2/59.4 GiB per card, 54 MiB/s, about 12 min 01 s left, estimated, slowest rank 0 at 36%, layer 8 of 40
+11:49:25 INFO layer 7 in 24 s
+11:49:45 INFO layer 8 in 21 s
+11:49:48 INFO weights:  39%  23.0/59.4 GiB per card, 55 MiB/s, about 11 min 21 s left, estimated, slowest rank 0 at 39%, layer 10 of 40
+11:50:07 INFO layer 9 in 21 s
+11:50:18 INFO weights:  40%  23.9/59.4 GiB per card, 53 MiB/s, about 11 min 24 s left, estimated, slowest rank 0 at 40%, layer 11 of 40
+11:50:28 INFO layer 10 in 21 s
+11:50:46 INFO layer 11 in 19 s
+11:50:48 INFO weights:  43%  25.6/59.4 GiB per card, 54 MiB/s, about 10 min 45 s left, estimated, slowest rank 0 at 43%, layer 13 of 40
+11:51:03 INFO layer 12 in 16 s
+11:51:18 INFO weights:  45%  26.5/59.4 GiB per card, 52 MiB/s, about 10 min 44 s left, estimated, slowest rank 0 at 45%, layer 14 of 40
+11:51:19 INFO layer 13 in 16 s
+11:51:48 INFO weights:  48%  28.8/59.4 GiB per card, 54 MiB/s, about 9 min 44 s left, estimated, slowest rank 0 at 48%, layer 15 of 40
+11:52:18 INFO weights:  51%  30.3/59.4 GiB per card, 54 MiB/s, about 9 min 16 s left, estimated, slowest rank 0 at 51%, layer 15 of 40
+11:52:48 INFO weights:  53%  31.7/59.4 GiB per card, 53 MiB/s, about 8 min 52 s left, estimated, slowest rank 0 at 53%, layer 15 of 40
+11:53:18 INFO weights:  55%  32.8/59.4 GiB per card, 53 MiB/s, about 8 min 37 s left, estimated, slowest rank 0 at 55%, layer 15 of 40
+11:53:48 INFO weights:  57%  34.1/59.4 GiB per card, 52 MiB/s, about 8 min 17 s left, estimated, slowest rank 0 at 57%, layer 15 of 40
+11:54:19 INFO weights:  60%  35.4/59.4 GiB per card, 52 MiB/s, about 7 min 55 s left, estimated, slowest rank 0 at 59%, layer 15 of 40
+11:54:49 INFO weights:  62%  36.8/59.4 GiB per card, 52 MiB/s, about 7 min 29 s left, estimated, slowest rank 0 at 61%, layer 15 of 40
+11:55:19 INFO weights:  64%  38.0/59.4 GiB per card, 51 MiB/s, about 7 min 08 s left, estimated, slowest rank 0 at 62%, layer 15 of 40
+11:55:49 INFO weights:  66%  39.3/59.4 GiB per card, 51 MiB/s, about 6 min 45 s left, estimated, slowest rank 0 at 64%, layer 15 of 40
+11:56:17 INFO layer 14 in 299 s
+11:56:19 INFO weights:  67%  40.1/59.4 GiB per card, 50 MiB/s, about 6 min 35 s left, estimated, slowest rank 7 at 67%, layer 16 of 40
+11:56:39 INFO layer 15 in 22 s
+11:56:49 INFO weights:  69%  41.0/59.4 GiB per card, 49 MiB/s, about 6 min 22 s left, estimated, slowest rank 7 at 69%, layer 17 of 40
+11:57:05 INFO layer 16 in 26 s
+11:57:19 INFO weights:  70%  41.8/59.4 GiB per card, 49 MiB/s, about 6 min 09 s left, estimated, slowest rank 7 at 70%, layer 18 of 40
+11:57:22 INFO layer 17 in 17 s
+11:57:37 INFO layer 18 in 15 s
+11:57:49 INFO weights:  73%  43.6/59.4 GiB per card, 49 MiB/s, about 5 min 29 s left, estimated, slowest rank 7 at 73%, layer 20 of 40
+11:57:51 INFO layer 19 in 14 s
+11:58:07 INFO layer 20 in 15 s
+11:58:19 INFO weights:  76%  45.4/59.4 GiB per card, 49 MiB/s, about 4 min 50 s left, estimated, slowest rank 7 at 76%, layer 22 of 40
+11:58:21 INFO layer 21 in 14 s
+11:58:39 INFO layer 22 in 18 s
+11:58:49 INFO weights:  79%  47.2/59.4 GiB per card, 50 MiB/s, about 4 min 11 s left, estimated, slowest rank 7 at 79%, layer 24 of 40
+11:58:54 INFO layer 23 in 15 s
+11:59:11 INFO layer 24 in 17 s
+11:59:19 INFO weights:  82%  48.9/59.4 GiB per card, 50 MiB/s, about 3 min 33 s left, estimated, slowest rank 7 at 82%, layer 26 of 40
+11:59:32 INFO layer 25 in 21 s
+11:59:49 INFO weights:  84%  49.8/59.4 GiB per card, 50 MiB/s, about 3 min 18 s left, estimated, slowest rank 7 at 84%, layer 27 of 40
+11:59:54 INFO layer 26 in 22 s
+12:00:19 INFO weights:  85%  50.7/59.4 GiB per card, 49 MiB/s, about 3 min 01 s left, estimated, slowest rank 7 at 85%, layer 28 of 40
+12:00:24 INFO layer 27 in 30 s
+12:00:46 INFO layer 28 in 23 s
+12:00:49 INFO weights:  88%  52.5/59.4 GiB per card, 49 MiB/s, about 2 min 23 s left, estimated, slowest rank 7 at 88%, layer 30 of 40
+12:01:11 INFO layer 29 in 24 s
+12:01:19 INFO weights:  90%  53.4/59.4 GiB per card, 49 MiB/s, about 2 min 06 s left, estimated, slowest rank 7 at 90%, layer 31 of 40
+12:01:33 INFO layer 30 in 22 s
+12:01:49 INFO weights:  91%  54.3/59.4 GiB per card, 48 MiB/s, about 1 min 49 s left, estimated, slowest rank 7 at 91%, layer 32 of 40
+12:01:55 INFO layer 31 in 22 s
+12:02:17 INFO layer 32 in 21 s
+12:02:19 INFO weights:  94%  56.0/59.4 GiB per card, 49 MiB/s, about 71 s left, estimated, slowest rank 7 at 94%, layer 34 of 40
+12:02:40 INFO layer 33 in 23 s
+12:02:49 INFO weights:  96%  56.9/59.4 GiB per card, 48 MiB/s, about 52 s left, estimated, slowest rank 7 at 96%, layer 35 of 40
+12:03:03 INFO layer 34 in 23 s
+12:03:19 INFO weights:  97%  57.8/59.4 GiB per card, 48 MiB/s, about 34 s left, estimated, slowest rank 7 at 97%, layer 36 of 40
+12:03:28 INFO layer 35 in 25 s
+12:03:49 INFO layer 36 in 21 s
+12:03:49 INFO weights:  99%  59.4/59.4 GiB per card, 48 MiB/s, about 12 s left, estimated, slowest rank 7 at 100%, layer 38 of 40
+12:04:10 INFO layer 37 in 21 s
+12:04:19 INFO weights:  99%  59.4/59.4 GiB per card, 47 MiB/s, about 13 s left, estimated, slowest rank 7 at 102%, layer 39 of 40
+12:04:31 INFO layer 38 in 20 s
+12:04:49 INFO weights:  99%  59.4/59.4 GiB per card, 46 MiB/s, about 13 s left, estimated, slowest rank 7 at 103%, layer 40 of 40
+12:04:53 INFO layer 39 in 22 s
+12:04:59 INFO DSpark stage 0 in 6 s
+12:05:04 INFO DSpark stage 1 in 5 s
+12:05:10 INFO DSpark stage 2 in 6 s
+12:05:10 INFO ds41 rank 0/8: weights in 1352 s
+12:05:11 INFO ds41: cache 8598 slabs, 23.1 GiB per card
+12:05:11 INFO weights done in 22 min 32 s
+12:05:11 INFO recipes:   7%  25/352 graphs per card, 25/352 compiled, 0 from the cache, slowest rank 0 at 5%
+12:05:13 INFO recipes: 352 graphs in 1.9 s: 44 compiled (3 s of compile time on 44 threads), 308 compiled by another process, 0 from the cache; slowest: ds41_attn_win_T32_S1_C384_Q32 0.3 s, ds41_attn_win_T32_S1_C384_Q32_eg 0.3 s, ds41_attn_T32_S1_C384_Q32_r2_B2080_A47295 0.3 s
+12:05:15 INFO KV pool: 23.1 GiB per card, 184.7 GiB in total; 8,598 of 8,598 slabs free; holds 13,178,880 tokens in one sequence
+12:05:15 INFO KV pool: holds 8 of 8 sequences at 262,144 tokens
+12:05:15 INFO warming up
+12:05:15 INFO recipes done in 3 s
+12:05:15 INFO warm-up done in <1 s
+12:05:15 INFO ready after 22 min 57 s: kernels 20 s, weights 22 min 32 s (63.4 GiB per card, 48 MiB/s), recipes 3 s (352 compiled, 0 from the cache), warm-up <1 s
+12:05:15 INFO deepseek_v41-gaudi2 on 8 cards is ready at http://0.0.0.0:8083
+12:05:29 INFO chatcmpl_0000000000000001: POST /v1/chat/completions received
+12:05:29 INFO chatcmpl_0000000000000001: queued behind 0 requests: 1 messages, 0 tools, max_output_tokens 64, stream false
+12:05:29 INFO chatcmpl_0000000000000001: admitted as engine request #2 after 303.8 ms queued: 272 prompt tokens, 0 cached
+12:05:29 INFO ds41 vision: compiling the 32x64 tower
+12:05:30 INFO chatcmpl_0000000000000001: prefill done: 272 tokens computed (0 cached) in 1180.2 ms (230 tok/s); first token 1180.6 ms after admission
+12:05:30 INFO step 19 verify: 1 rows [chatcmpl_0000000000000001]: 3/3 drafts accepted (100%), 4 tokens in 20.9 ms (192 tok/s)
+12:05:30 INFO step 20 verify: 1 rows [chatcmpl_0000000000000001]: 3/3 drafts accepted (100%), 4 tokens in 15.1 ms (266 tok/s)
+12:05:30 INFO step 21 verify: 1 rows [chatcmpl_0000000000000001]: 1/3 drafts accepted (33%), 2 tokens in 15.0 ms (134 tok/s)
+12:05:30 INFO step 22 verify: 1 rows [chatcmpl_0000000000000001]: 2/3 drafts accepted (67%), 3 tokens in 15.1 ms (199 tok/s)
+12:05:30 INFO step 23 verify: 1 rows [chatcmpl_0000000000000001]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (267 tok/s)
+12:05:30 INFO step 24 verify: 1 rows [chatcmpl_0000000000000001]: 3/3 drafts accepted (100%), 4 tokens in 14.8 ms (270 tok/s)
+12:05:30 INFO step 25 verify: 1 rows [chatcmpl_0000000000000001]: 2/3 drafts accepted (67%), 3 tokens in 15.2 ms (197 tok/s)
+12:05:30 INFO step 26 verify: 1 rows [chatcmpl_0000000000000001]: 2/3 drafts accepted (67%), 3 tokens in 15.0 ms (199 tok/s)
+12:05:30 INFO step 27 verify: 1 rows [chatcmpl_0000000000000001]: 1/3 drafts accepted (33%), 2 tokens in 15.0 ms (134 tok/s)
+12:05:30 INFO chatcmpl_0000000000000001: finished (stop): 30 tokens generated in 0.14 s (211 tok/s; per step min 134 / median 199 / max 270 tok/s); 1.32 s since admission, first token after 1180.7 ms
+12:05:35 INFO chatcmpl_0000000000000002: POST /v1/chat/completions received
+12:05:35 INFO chatcmpl_0000000000000002: queued behind 0 requests: 1 messages, 0 tools, max_output_tokens 64, stream false
+12:05:35 INFO chatcmpl_0000000000000002: admitted as engine request #3 after 170.0 ms queued: 266 prompt tokens, 0 cached
+12:05:36 INFO chatcmpl_0000000000000002: prefill done: 266 tokens computed (0 cached) in 388.7 ms (684 tok/s); first token 389.1 ms after admission
+12:05:36 INFO step 30 verify: 1 rows [chatcmpl_0000000000000002]: 3/3 drafts accepted (100%), 4 tokens in 20.8 ms (192 tok/s)
+12:05:36 INFO step 31 verify: 1 rows [chatcmpl_0000000000000002]: 0/3 drafts accepted (0%), 1 tokens in 15.1 ms (66.3 tok/s)
+12:05:36 INFO chatcmpl_0000000000000002: finished (stop): 6 tokens generated in 0.04 s (164 tok/s; per step min 66.3 / median 192 / max 192 tok/s); 0.43 s since admission, first token after 389.1 ms
+12:05:41 INFO chatcmpl_0000000000000003: POST /v1/chat/completions received
+12:05:41 INFO chatcmpl_0000000000000003: queued behind 0 requests: 1 messages, 0 tools, max_output_tokens 64, stream false
+12:05:41 INFO chatcmpl_0000000000000003: admitted as engine request #4 after 293.6 ms queued: 272 prompt tokens, 0 cached
+12:05:41 INFO chatcmpl_0000000000000003: prefill done: 272 tokens computed (0 cached) in 476.2 ms (571 tok/s); first token 476.6 ms after admission
+12:05:41 INFO step 34 verify: 1 rows [chatcmpl_0000000000000003]: 1/3 drafts accepted (33%), 2 tokens in 21.0 ms (95.3 tok/s)
+12:05:41 INFO step 35 verify: 1 rows [chatcmpl_0000000000000003]: 2/3 drafts accepted (67%), 3 tokens in 15.0 ms (200 tok/s)
+12:05:41 INFO step 36 verify: 1 rows [chatcmpl_0000000000000003]: 3/3 drafts accepted (100%), 4 tokens in 14.9 ms (269 tok/s)
+12:05:41 INFO step 37 verify: 1 rows [chatcmpl_0000000000000003]: 2/3 drafts accepted (67%), 3 tokens in 15.1 ms (199 tok/s)
+12:05:41 INFO step 38 verify: 1 rows [chatcmpl_0000000000000003]: 1/3 drafts accepted (33%), 2 tokens in 15.1 ms (133 tok/s)
+12:05:41 INFO step 39 verify: 1 rows [chatcmpl_0000000000000003]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (266 tok/s)
+12:05:41 INFO step 40 verify: 1 rows [chatcmpl_0000000000000003]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (266 tok/s)
+12:05:41 INFO step 41 verify: 1 rows [chatcmpl_0000000000000003]: 1/3 drafts accepted (33%), 2 tokens in 15.0 ms (134 tok/s)
+12:05:41 INFO step 42 verify: 1 rows [chatcmpl_0000000000000003]: 2/3 drafts accepted (67%), 3 tokens in 15.0 ms (199 tok/s)
+12:05:41 INFO step 43 verify: 1 rows [chatcmpl_0000000000000003]: 1/3 drafts accepted (33%), 2 tokens in 15.0 ms (133 tok/s)
+12:05:41 INFO chatcmpl_0000000000000003: finished (stop): 30 tokens generated in 0.16 s (191 tok/s; per step min 95.3 / median 199 / max 269 tok/s); 0.63 s since admission, first token after 476.7 ms
+12:05:47 INFO chatcmpl_0000000000000004: POST /v1/chat/completions received
+12:05:47 INFO chatcmpl_0000000000000004: queued behind 0 requests: 1 messages, 0 tools, max_output_tokens 64, stream false
+12:05:47 INFO chatcmpl_0000000000000004: admitted as engine request #5 after 168.6 ms queued: 272 prompt tokens, 0 cached
+12:05:47 INFO chatcmpl_0000000000000004: prefill done: 272 tokens computed (0 cached) in 384.2 ms (708 tok/s); first token 384.6 ms after admission
+12:05:47 INFO step 46 verify: 1 rows [chatcmpl_0000000000000004]: 1/3 drafts accepted (33%), 2 tokens in 21.0 ms (95.3 tok/s)
+12:05:48 INFO step 47 verify: 1 rows [chatcmpl_0000000000000004]: 2/3 drafts accepted (67%), 3 tokens in 15.1 ms (198 tok/s)
+12:05:48 INFO step 48 verify: 1 rows [chatcmpl_0000000000000004]: 3/3 drafts accepted (100%), 4 tokens in 14.9 ms (268 tok/s)
+12:05:48 INFO step 49 verify: 1 rows [chatcmpl_0000000000000004]: 2/3 drafts accepted (67%), 3 tokens in 15.0 ms (200 tok/s)
+12:05:48 INFO step 50 verify: 1 rows [chatcmpl_0000000000000004]: 1/3 drafts accepted (33%), 2 tokens in 15.0 ms (133 tok/s)
+12:05:48 INFO step 51 verify: 1 rows [chatcmpl_0000000000000004]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (266 tok/s)
+12:05:48 INFO step 52 verify: 1 rows [chatcmpl_0000000000000004]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (267 tok/s)
+12:05:48 INFO step 53 verify: 1 rows [chatcmpl_0000000000000004]: 1/3 drafts accepted (33%), 2 tokens in 15.1 ms (133 tok/s)
+12:05:48 INFO step 54 verify: 1 rows [chatcmpl_0000000000000004]: 2/3 drafts accepted (67%), 3 tokens in 15.0 ms (201 tok/s)
+12:05:48 INFO step 55 verify: 1 rows [chatcmpl_0000000000000004]: 1/3 drafts accepted (33%), 2 tokens in 15.0 ms (133 tok/s)
+12:05:48 INFO chatcmpl_0000000000000004: finished (stop): 30 tokens generated in 0.16 s (191 tok/s; per step min 95.3 / median 200 / max 268 tok/s); 0.54 s since admission, first token after 384.7 ms
+12:06:42 INFO chatcmpl_0000000000000005: POST /v1/chat/completions received
+12:06:42 INFO chatcmpl_0000000000000005: queued behind 0 requests: 1 messages, 0 tools, max_output_tokens 64, stream false
+12:06:42 INFO chatcmpl_0000000000000005: admitted as engine request #6 after 168.3 ms queued: 272 prompt tokens, 0 cached
+12:06:43 INFO chatcmpl_0000000000000005: prefill done: 272 tokens computed (0 cached) in 381.9 ms (712 tok/s); first token 382.3 ms after admission
+12:06:43 INFO step 58 verify: 1 rows [chatcmpl_0000000000000005]: 1/3 drafts accepted (33%), 2 tokens in 21.0 ms (95.1 tok/s)
+12:06:43 INFO step 59 verify: 1 rows [chatcmpl_0000000000000005]: 2/3 drafts accepted (67%), 3 tokens in 15.0 ms (200 tok/s)
+12:06:43 INFO step 60 verify: 1 rows [chatcmpl_0000000000000005]: 3/3 drafts accepted (100%), 4 tokens in 14.9 ms (268 tok/s)
+12:06:43 INFO step 61 verify: 1 rows [chatcmpl_0000000000000005]: 2/3 drafts accepted (67%), 3 tokens in 15.1 ms (199 tok/s)
+12:06:43 INFO step 62 verify: 1 rows [chatcmpl_0000000000000005]: 1/3 drafts accepted (33%), 2 tokens in 15.0 ms (133 tok/s)
+12:06:43 INFO step 63 verify: 1 rows [chatcmpl_0000000000000005]: 3/3 drafts accepted (100%), 4 tokens in 15.1 ms (265 tok/s)
+12:06:43 INFO step 64 verify: 1 rows [chatcmpl_0000000000000005]: 3/3 drafts accepted (100%), 4 tokens in 14.9 ms (268 tok/s)
+12:06:43 INFO step 65 verify: 1 rows [chatcmpl_0000000000000005]: 1/3 drafts accepted (33%), 2 tokens in 15.0 ms (133 tok/s)
+12:06:43 INFO step 66 verify: 1 rows [chatcmpl_0000000000000005]: 2/3 drafts accepted (67%), 3 tokens in 15.1 ms (199 tok/s)
+12:06:43 INFO step 67 verify: 1 rows [chatcmpl_0000000000000005]: 1/3 drafts accepted (33%), 2 tokens in 15.0 ms (133 tok/s)
+12:06:43 INFO chatcmpl_0000000000000005: finished (stop): 30 tokens generated in 0.16 s (191 tok/s; per step min 95.1 / median 199 / max 268 tok/s); 0.54 s since admission, first token after 382.4 ms
+12:06:53 INFO chatcmpl_0000000000000006: POST /v1/chat/completions received
+12:06:53 INFO chatcmpl_0000000000000006: queued behind 0 requests: 1 messages, 0 tools, max_output_tokens 64, stream false
+12:06:53 INFO chatcmpl_0000000000000006: admitted as engine request #7 after 586.5 ms queued: 527 prompt tokens, 0 cached
+12:06:54 INFO chatcmpl_0000000000000006: prefill done: 527 tokens computed (0 cached) in 717.3 ms (735 tok/s); first token 718.3 ms after admission
+12:06:54 INFO step 71 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 20.7 ms (193 tok/s)
+12:06:54 INFO step 72 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (266 tok/s)
+12:06:54 INFO step 73 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.1 ms (266 tok/s)
+12:06:54 INFO step 74 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.1 ms (266 tok/s)
+12:06:54 INFO step 75 verify: 1 rows [chatcmpl_0000000000000006]: 0/3 drafts accepted (0%), 1 tokens in 15.0 ms (66.5 tok/s)
+12:06:54 INFO step 76 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (267 tok/s)
+12:06:54 INFO step 77 verify: 1 rows [chatcmpl_0000000000000006]: 1/3 drafts accepted (33%), 2 tokens in 15.1 ms (133 tok/s)
+12:06:54 INFO step 78 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.1 ms (266 tok/s)
+12:06:54 INFO step 79 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (266 tok/s)
+12:06:54 INFO step 80 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (266 tok/s)
+12:06:54 INFO step 81 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (266 tok/s)
+12:06:54 INFO step 82 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.1 ms (264 tok/s)
+12:06:54 INFO step 83 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 14.9 ms (269 tok/s)
+12:06:54 INFO step 84 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.1 ms (265 tok/s)
+12:06:54 INFO step 85 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 15.0 ms (266 tok/s)
+12:06:54 INFO step 86 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 10.4 ms (385 tok/s)
+12:06:54 INFO step 87 verify: 1 rows [chatcmpl_0000000000000006]: 3/3 drafts accepted (100%), 4 tokens in 25.1 ms (159 tok/s)
+12:06:54 INFO chatcmpl_0000000000000006: finished (length): 64 tokens generated in 0.27 s (235 tok/s; per step min 66.5 / median 266 / max 385 tok/s); 0.99 s since admission, first token after 718.4 ms

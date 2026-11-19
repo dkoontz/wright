@@ -2,6 +2,22 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-19 — Story 07 round 2 on cards: crash fixed, a hit returns the wrong image's rows (worker, task_9b06ced4a4ee)
+
+Repo 581c124, purge boot (ready ~22 min 58 s, 352 compiled / 0 cached, no maturin
+— Python only). V2 PASS: the OrderedDict fix ends the crash, a repeat answers in
+0.60 s with images +0, seconds +0, hits +1 per rank. V4, V5, V6 FAIL: a cached
+repeat returns another image's aligner rows. V4 (red42 after blue99) answered
+blue / HELLO 99, and V6 answered blue for both images — the story 04 x 07 check,
+the decisive one. Cause: `_stage` (vision.py:382) gives every new key slot 0
+until the cache holds 8 keys, so a cold image overwrites the previous image's
+rows while the old key still maps to slot 0. The metrics report a clean hit, so
+the wrong answer is silent. V1, V3, V8 PASS (no digest collision). V7: a 28k
+prompt earns `cached_tokens: 27904` and one prefix hit on its repeat, so
+radix_min 20480 explains why short prompts never hit. Round 3: allocate a free
+slot per key, plus a CPU guard that stages two images and asserts two slots.
+The crash this round fixed was the story 14 class — story 14's priority stands.
+CHANGELOG reuse claim rewritten to the truth. Cards freed. `evidence/story07/fix2/`.
 ## 2026-11-19 — Story 07 align cache FAILS on cards: first hit crashes (worker, task_8d838e2a5cbd)
 
 Repo 8eb80db, purge boot on typhon (352 compiled / 0 cached, ready 20 min 30 s,

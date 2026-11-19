@@ -39,3 +39,19 @@ attribute 'move_to_end'` and kills the server: `VisionTower._lru` is a plain
 `dict` (vision.py:283), but the hit path calls `move_to_end`, which only
 `collections.OrderedDict` has. The CPU guards read the source instead of
 running the cache, so they stayed green. One import fixes it; V3-V8 never ran.
+
+## Result (round 2, the OrderedDict fix on cards, 2026-11-19): FAIL — a hit can return another image's rows
+
+Repo 581c124, purge boot, no 500 anywhere (`reports/story07-align-cache.md`
+round 2, `evidence/story07/fix2/`). The crash fix works: V2 returns in 0.60 s
+with images +0, seconds +0 and hits +1 per rank. The counters are right, but
+the content is wrong. V4 (red42 again, after blue99 was cached) answered blue /
+HELLO 99, and V6 ([red42, blue99]) answered blue for both images. Cause:
+`_stage` gives every new key `slot = 0` until the cache holds 8 keys, so each
+cold image overwrites the previous image's staged rows while the old key still
+maps to slot 0. The metrics call it a hit, so the wrong answer is silent. V8
+(no digest collision) and V7 (a 28k-token prompt earns `cached_tokens: 27904`
+and one prefix hit on its repeat; short prompts never do) pass. Round 3 must
+allocate a free slot per key, plus a CPU guard that stages two images and
+asserts different slots. The crash this round fixes was the story 14 class, so
+story 14's priority stands.

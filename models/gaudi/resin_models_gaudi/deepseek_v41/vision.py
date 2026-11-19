@@ -375,13 +375,16 @@ class VisionTower:
 
     def _stage(self, key, rows: int) -> None:
         """Keep the launch's rows in the align cache. Rows live at row ``1024 * slot``; a full cache
-        evicts its least-recently-used image and reuses that slot (8 slots, 160 MiB per rank)."""
+        evicts its least-recently-used image and reuses that slot (8 slots, 160 MiB per rank). A new
+        key always takes a FREE slot: reusing slot 0 while an old key still maps there made a
+        repeat return the other image's rows (story 07, reports/story07-align-cache.md round 2)."""
         if key in self._lru:
             self._lru.move_to_end(key)
             return
-        slot = 0
         if len(self._lru) == MAX_ALIGN_ROWS // MAXLL:
             _, slot = self._lru.popitem(last=False)
+        else:
+            slot = next(i for i in range(MAX_ALIGN_ROWS // MAXLL) if i not in self._lru.values())
         self._lru[key] = slot
         self.model.device.d2d(
             self.slots + slot * MAXLL * LLM * 4, self.abuf, rows * LLM * 4
