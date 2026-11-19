@@ -3,6 +3,18 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-19 — Cards freed; worker 14 verifies story 04 on 8 cards (coordinator)
+
+The user stopped the other inference traffic; typhon's 8 cards are free and the server is
+down. Worker 14 (dispatch ctx_e0963238b0df, kept open) runs the story 04 card checklist:
+rsync + maturin rebuild first (both crates changed), steps 1-12, evidence to
+`evidence/story04/`, report to `reports/story04-card-verify.md`, stops the server clean.
+Story 11's metric change waits behind it in queue: an edit to `runner.py` mid-run would
+ride the worker's rsync to typhon half-reviewed. After story 04 verifies: commit, then
+story 11 (implement + verify + story 07 re-measure on the still-running server), then
+stories 13 and 10 need restarts and benchmarks while the cards are still free — tell the
+user before long jobs that outlast the story 04 window.
+
 ## 2026-11-19 — Story 04 fixed in code; card verification pending deploy (worker 12 + coordinator)
 
 Worker 12 (dispatch ctx_88d59a8905ae) fixed all three story-04 sites; report
