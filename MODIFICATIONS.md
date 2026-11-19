@@ -55,6 +55,7 @@ Resin's `LICENSE` file held the Apache License 2.0. Wright moved that text, unch
 - `deploy/README.md`
 - `deploy/checkpoint_cache.py`
 - `deploy/models.py`
+- `deploy/serving.py`
 - `docs/architecture.md`
 - `docs/cache-pool.md`
 - `docs/distributed.md`

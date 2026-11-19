@@ -23,6 +23,13 @@
   exact request for each and the answer the pinned DeepSeek-V4.1-Flash vision build gave, plus a
   two-image request whose answer names both images. A developer can run them against a server and
   compare (goals/vision-tower/12-published-image-examples.md).
+- **Bad start-up settings are refused before the weights.** A server that would abort after its
+  21 minute weight load now refuses at its checks, with no card claimed: a `--ctx-size` above the
+  context the preset pins (its step tables and index rows are built for that size), a flag
+  combination the preset's runner rejects, a `--draft-tokens` beyond what the checkpoint's own
+  DSpark block supports, and, in DeepSeek-V4.1's model, a step table a build forgets to bind —
+  the class of the `unbound vit.vmeta` abort. Each message names the flag, the preset's value and
+  the value given (goals/vision-tower/13-vision-with-drafting-on.md).
 - `scripts/purge-typhon-deploy.sh` renames aside every cache a test deploy on the Gaudi host can
   replay, so a boot provably compiles everything instead of loading old recipes.
 

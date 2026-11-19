@@ -94,6 +94,19 @@ DSPARK_ROWS = (
     2  # rows per speculative step: (block + 1) columns each fit the decode buckets
 )
 RADIX_MIN = 20480  # decode steps whose columns see more index keys pick their top 512 by radix passes (ix_thr counts up to 20480 keys)
+
+HEAD_TABLES = ("tok", "meta")
+"""The step tables of every shape's step program, named once by ``_table_head``: both program
+builders take them from there, so a target step and a draft step cannot diverge (story 13)."""
+
+VIT_TABLES = ("vit.vmeta",)
+"""The step tables a vision build adds to the embedding's binds, named once by ``_embed_names``
+(``_Tables`` lays them out only when the config has the tower)."""
+
+LAYER_TABLES = ("rows", "lat")
+"""The per-layer step tables, one per backbone layer and per DSpark stage: the two program
+builders take them by layer index, and ``_check_step_tables`` builds that naming for every
+layer the step runs."""
 J = 24  # Engram rows per column: (max n-gram - 1) x heads
 # the registers of a decode step's native program: sparse, cand, candidate launches, and per index ratio
 # (1, 2) the radix selection and the index launches
@@ -412,8 +425,13 @@ class DeepSeekV41Gaudi:
         self._hash = None
         self._allocs: list[int] = []
         self.loader: WeightLoader | None = None  # None: ``weights`` given
+        # The step tables need the config and the geometry only, so build them (and check the
+        # programs' naming against them) before the weights: see ``_check_step_tables``.
+        self.tables = {s: _Tables(s, self) for s in self.shapes}
+        self._check_step_tables()
         t0 = time.time()
         self.w = weights if weights is not None else self._load(barrier)
+        self._check_step_tables()  # now the weight names are known too
         log(f"ds41 rank {rank}/{nranks}: weights in {time.time() - t0:.0f} s")
         self.eg_vocab = 0
         if self.engram_layers and engram == "card":
@@ -464,7 +482,8 @@ class DeepSeekV41Gaudi:
         log(
             f"ds41: cache {capacity} slabs, {self.arena_blocks / 1024 * 0.5:.1f} GiB per card"
         )
-        self.tables = {s: _Tables(s, self) for s in self.shapes}
+        # ``tables`` came from ``__init__``: ``_Tables`` names depend on the config and the shapes,
+        # not on the slab rows that ``with_slab_rows`` changes.
         self.vision = VisionTower(self) if self.cfg.vision else None
         size = max(t.nbytes for t in self.tables.values())
         self.table = self._malloc(size)
@@ -533,6 +552,38 @@ class DeepSeekV41Gaudi:
         return [Shape(t, False) for t in DECODE_BUCKETS] + [
             Shape(t, True) for t in PREFILL_BUCKETS
         ]
+
+    def _check_step_tables(self) -> None:
+        """Check the step tables before the weights, so a naming gap aborts start-up instead of the
+        first step after a 21 minute upload (story 13's ``unbound vit.vmeta``).
+
+        A step program names a table in one of two places only, never by hand per shape: the
+        shared ``HEAD_TABLES`` (``_table_head``, which ``_program`` and ``_draft_program`` build
+        their ``head`` from), the per-layer ``LAYER_TABLES`` both builders take by layer index,
+        and the vision build's ``VIT_TABLES`` (``_embed_names``;
+        ``tests/test_ds41_draft_binds.py`` fails if a builder names a table elsewhere). ``want``
+        is that naming, so a build that forgets a table for a shape raises here. With the weights
+        in, a table that shares a weight's name is refused too: ``_op`` asks the program's names
+        first, and a clash would silently read the wrong region."""
+        want = set(HEAD_TABLES) | (set(VIT_TABLES) if self.cfg.vision else set())
+        want |= {
+            f"{kind}.{layer}"
+            for kind in LAYER_TABLES
+            for layer in range(self.n_layers + self.stages)
+        }
+        names: set[str] = set()
+        for s in self.shapes:
+            off = self.tables[s].off
+            names |= set(off)
+            if missing := sorted(want - set(off)):
+                raise ValueError(
+                    f"step {s} binds no step table for {', '.join(missing)}: _Tables lays out "
+                    f"{sorted(want & set(off))}"
+                )
+        if clash := names & set(getattr(self, "w", ())):
+            raise ValueError(
+                f"a step table takes a weight's name: {', '.join(sorted(clash))}"
+            )
 
     def ixc_launches(self, shape: Shape) -> int:
         """index launches over candidate entries a decode step of ``shape`` may need (none for prefill)"""
@@ -954,15 +1005,32 @@ class DeepSeekV41Gaudi:
             elif n in self.consts:
                 bound[n] = self.consts[n]
             else:
-                raise ValueError(f"{recipe.name}: unbound {n}")
+                table = any(n in t.off for t in self.tables.values())
+                raise ValueError(
+                    f"{recipe.name}: unbound {n}"
+                    + (
+                        " (a step table: this program does not name it; see _embed_names"
+                        " and _table_head)"
+                        if table
+                        else ""
+                    )
+                )
         return _Op(recipe, bound)
+
+    def _table_head(self, s: Shape) -> dict[str, int]:
+        """The step tables both program builders share (``HEAD_TABLES``): the naming ``_program``
+        and ``_draft_program`` build their ``head`` from."""
+        off, base = self.tables[s].off, self.table
+        return {n: base + off[n] for n in HEAD_TABLES}
 
     def _embed_names(self, s: Shape, head: dict[str, int]) -> dict[str, int]:
         """The embedding op's binds for a step of ``s``: the target program and the draft program take
         them from here, so a vision build's step tables cannot bind in one and be missing in the other."""
         names = {**head, "X": self.x[1], "c": self.cbuf[1], "X_out": self.x[0]}
-        if self.cfg.vision:  # the merge's span start, grid and aligner row base: a step table
-            names["vit.vmeta"] = self.table + self.tables[s].off["vit.vmeta"]
+        if self.cfg.vision:  # the merge's span start, grid and aligner row base: step tables
+            base = self.table
+            off = self.tables[s].off
+            names |= {n: base + off[n] for n in VIT_TABLES}
         return names
 
     def _program(self, s: Shape) -> _Program:
@@ -984,12 +1052,7 @@ class DeepSeekV41Gaudi:
 
         prog = _Program()
         x, c, p = self.x, self.cbuf, self.pbuf
-        head = {
-            "tok": t("tok"),
-            "meta": t("meta"),
-            "arena": self.arena,
-            "cmp_state": self.state,
-        }
+        head = {"arena": self.arena, "cmp_state": self.state, **self._table_head(s)}
         prog.embed = self._op(self.r["embed", s], None, self._embed_names(s, head))
         cur, cin, pin = (
             0,
@@ -1244,12 +1307,7 @@ class DeepSeekV41Gaudi:
             )
 
         x, c, p = self.x, self.cbuf, self.pbuf
-        head = {
-            "tok": t("tok"),
-            "meta": t("meta"),
-            "arena": self.arena,
-            "cmp_state": self.state,
-        }
+        head = {"arena": self.arena, "cmp_state": self.state, **self._table_head(s)}
         prog: dict = {
             "embed": self._op(self.r["embed", s], None, self._embed_names(s, head)),
             "stages": [],

@@ -417,8 +417,13 @@ def argument_parser() -> argparse.ArgumentParser:
 
 
 def _validate(parser, args, spec) -> None:
-    """Report what a run would otherwise find only after a load of several minutes."""
+    """Report what a run would otherwise find only after a load of several minutes.
+
+    Every check here runs before a card is claimed and before a weight is read, so it holds on
+    a host with no card: what a preset's geometry supports, what a checkpoint's own config
+    supports, and the flags the preset's runner does not use."""
     apply_gaudi_arguments(args)
+    checkpoint = Path(args.checkpoint) if args.checkpoint else spec.path
     try:
         validate_gaudi_options(
             spec,
@@ -426,6 +431,8 @@ def _validate(parser, args, spec) -> None:
             prefill_chunk_size=args.prefill_chunk_size or spec.prefill_chunk_size,
             draft_tokens=resolve_draft_tokens(spec, args),
             assistant=args.assistant_checkpoint,
+            context_length=args.context_length or spec.context_length,
+            checkpoint=checkpoint,
         )
         resolve_cache_types(spec, args)
     except ValueError as error:

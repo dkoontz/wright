@@ -843,10 +843,17 @@ def validate_gaudi_options(
     prefill_chunk_size: int,
     draft_tokens: int,
     assistant: str | Path | None = None,
+    context_length: int | None = None,
+    checkpoint: str | Path | None = None,
 ) -> None:
     """Raise ValueError for a setting that the preset's runner rejects after the card opens.
     ``assistant``: a draft model directory (Qwen3.8-27B and GLM-5.3-Flash: a DFlash 2
-    drafter)."""
+    drafter). ``context_length`` and ``checkpoint`` take the checks of
+    :func:`check_context_length` and :func:`check_checkpoint_drafts`, which read the preset and
+    the checkpoint's own ``config.json`` and so run before a card is claimed; a checkpoint that
+    cannot be read is skipped, and its runner reports it later."""
+    if context_length is not None:
+        check_context_length(spec, context_length)
     if spec.family == "glm5_3_flash":
         from resin_models_gaudi.glm5_3_flash.runner import (
             MAX_BATCH,
@@ -889,6 +896,51 @@ def validate_gaudi_options(
         raise ValueError(
             f"{spec.name} takes --prefill-chunk-size {', '.join(map(str, chunks))}, "
             f"got {prefill_chunk_size}"
+        )
+    if checkpoint is not None:
+        check_checkpoint_drafts(spec, Path(checkpoint), draft_tokens)
+
+
+def check_context_length(spec: ModelSpec, context_length: int) -> None:
+    """Raise ValueError for a sequence length the preset's geometry does not build for.
+
+    No runner caps a context with a number of its own: DeepSeek-V4.1's step tables, rotary
+    tables and index rows all grow with the context (model.py's ``kmax``), and no rope or graph
+    size refuses a longer one. What the code *does* pin is one context per preset
+    (``ModelSpec.context_length``), and a longer context is a different preset: a long GLM
+    context selects ``glm5_3_flash-gaudi2-256k`` (detect.py's ``choose_preset``). Ask for a
+    preset for a longer context; a run that keeps the preset and raises the flag builds tables
+    and recipes for a size no preset was ever measured with."""
+    if context_length > spec.context_length:
+        raise ValueError(
+            f"{spec.name} builds its cache and step tables for a context of "
+            f"{spec.context_length:,} tokens: --context-length is given "
+            f"{context_length:,}. Serve a preset that pins the longer context"
+        )
+
+
+def checkpoint_draft_limit(spec: ModelSpec, checkpoint: Path) -> int | None:
+    """The most draft tokens a step can make with the weights in ``checkpoint``, or None when
+    the checkpoint holds no such number (DeepSeek-V4.1's DSpark block size; the runner reads
+    the same field after the card opens)."""
+    if spec.family != "deepseek_v41":
+        return None
+    try:
+        text = json.loads((Path(checkpoint) / "config.json").read_text())["text_config"]
+    except (OSError, ValueError, KeyError):
+        return None
+    block = text.get("dspark_block_size")
+    return block if isinstance(block, int) else None
+
+
+def check_checkpoint_drafts(spec: ModelSpec, checkpoint: Path, draft_tokens: int) -> None:
+    """Raise ValueError when the weights' own draft limit rejects ``draft_tokens`` (DeepSeek-V4.1:
+    the DSpark block). A checkpoint without that number passes: its runner reports it later."""
+    limit = checkpoint_draft_limit(spec, checkpoint)
+    if limit is not None and draft_tokens > limit:
+        raise ValueError(
+            f"{spec.name} drafts blocks of {limit} tokens (its checkpoint's dspark_block_size): "
+            f"--draft-tokens is given {draft_tokens}"
         )
 
 

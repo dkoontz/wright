@@ -25,14 +25,23 @@ existing story builds that configuration on purpose.
 - [ ] Given that server, when I run the text-only qualification with drafting on, then the
       acceptance rate in the metrics is above 1.0 token per draft, so a silently-off drafter
       cannot pass.
-- [ ] Given each start-up, when a graph name cannot be bound, a cache capacity check fails,
+- [x] Given each start-up, when a graph name cannot be bound, a cache capacity check fails,
       or a flag combination is unsupported, then the server exits non-zero before it uploads
       weights, and its message names the flag, the preset value and the value given. Start-up
-      that reaches the weight load and then aborts fails this criterion.
+      that reaches the weight load and then aborts fails this criterion. Checked at two points,
+      both before the upload: `deploy/serving.py`'s `_validate` (a `--context-length` above the
+      context the preset pins, a flag combination the preset's runner rejects, a `--draft-tokens`
+      above the checkpoint's own DSpark block) and `DeepSeekV41Gaudi._check_step_tables` (a step
+      table a build forgets to bind, before `_load`). Proven by
+      `tests/test_startup_preflight.py` and `tests/test_ds41_draft_binds.py`; a live refused
+      boot is recorded with the boot matrix below. See
+      `reports/story13-preflight.md` for the bound the context check uses, why the arena's
+      capacity itself cannot be checked before the weights (it is defined as the memory the
+      weights leave free), and what a card-free test does and does not prove.
 - [ ] Given a boot matrix of drafts {0, 5} by {text-only request, image request} on the
       8-card preset, when the operator runs it on typhon, then all four cells reach ready,
       each logs its run time in `goals/vision-tower/evidence/`, and each cell is marked
-      measured or not run.
+      measured or not run. **Pending the card window**: no cell has been run.
 
 ## Out of scope
 

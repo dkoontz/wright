@@ -47,6 +47,21 @@ def _names(module: str, *path: str) -> set[str]:
     return set(re.findall(VIT_NAME, _source(module, *path)))
 
 
+def _tuple(module: str, name: str) -> set[str]:
+    """The string literals of the module-level tuple assignment ``name = (...)``; empty when the
+    declaration is gone, which the tests then report as a missing naming."""
+    for node in ast.parse(module).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            return {
+                e.value
+                for e in ast.walk(node.value)
+                if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            }
+    return set()
+
+
 # the vit.* inputs of the language model's graphs, by how _op resolves each one
 GRAPH_INPUTS = set(re.findall(r'input\(\s*"(vit\.[\w.]+)"\s*[,)]', LAYERS))
 WEIGHTS = {
@@ -58,7 +73,7 @@ WEIGHTS = {
 TOWER_BUFFERS = _names(
     VISION
 )  # VisionTower registers its region and its grids as model buffers
-TABLES = _names(MODEL, "_embed_names")
+TABLES = _tuple(MODEL, "VIT_TABLES")  # the vision tables _embed_names names for every shape
 
 
 def test_every_vision_graph_input_resolves() -> None:
@@ -69,17 +84,46 @@ def test_every_vision_graph_input_resolves() -> None:
 
 
 def test_a_step_table_input_is_bound_in_the_shared_builder() -> None:
-    """The tables are the inputs a program builder must name; both programs call ``_embed_names``, and
-    neither names a table entry itself, so the target and draft embed ops cannot diverge again."""
+    """The tables are the inputs a program builder must name; both programs call ``_embed_names``
+    and take their shared table head from ``_table_head``, and neither names a table entry
+    itself, so the target and draft embed ops cannot diverge again."""
     tables = GRAPH_INPUTS - WEIGHTS - TOWER_BUFFERS
     assert _source(MODEL, "_embed_names"), "the programs have no shared embed builder"
     assert tables == TABLES
     for builder in ("_program", "_draft_program"):
         body = _source(MODEL, builder)
         assert "_embed_names(s, head)" in body, f"{builder} builds its embed op alone"
+        assert "_table_head(s)" in body, f"{builder} names the step's tables on its own"
         assert not re.findall(VIT_NAME, body), (
             f"{builder} binds a vision table on its own"
         )
+
+
+def test_the_table_naming_is_one_declaration_every_shape_has() -> None:
+    """``HEAD_TABLES``, ``LAYER_TABLES`` and ``VIT_TABLES`` are the one naming both programs share
+    (``_table_head``, ``_embed_names``, and the two builders' per-layer lookups) and the set
+    ``_check_step_tables`` builds for every shape: all three must agree, and every name must be
+    one ``_Tables`` lays out, so a build that forgets a table for a shape aborts before the
+    weights instead of at a step."""
+    declared = (
+        _tuple(MODEL, "HEAD_TABLES")
+        | _tuple(MODEL, "LAYER_TABLES")
+        | _tuple(MODEL, "VIT_TABLES")
+    )
+    assert declared, "the shared table naming declares no table"
+    for helper in ("_table_head", "_embed_names"):
+        body = _source(MODEL, helper)
+        assert "HEAD_TABLES" in body or "VIT_TABLES" in body, (
+            f"{helper} names a step table instead of the shared declaration"
+        )
+    guard = _source(MODEL, "_check_step_tables")
+    for name in ("HEAD_TABLES", "LAYER_TABLES", "VIT_TABLES"):
+        assert name in guard, f"_check_step_tables does not check {name}"
+    laid_out = {
+        n.split("{")[0].rstrip(".")
+        for n in re.findall(r'add\(\s*f?"([\w.{}]+)"', _source(MODEL, "_Tables", "__init__"))
+    }
+    assert declared <= laid_out, "a named table is not one _Tables lays out"
 
 
 def test_embed_names_binds_tables_the_step_tables_class_has() -> None:
