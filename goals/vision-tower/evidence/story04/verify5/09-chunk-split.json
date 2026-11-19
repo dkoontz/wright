@@ -1,0 +1,1 @@
+{"answer": "Image 1: red, HELLO 42\nImage 2: blue, HELLO 99", "usage": {"prompt_tokens": 2641, "completion_tokens": 24, "total_tokens": 2665, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 0}}}

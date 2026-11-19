@@ -29,12 +29,14 @@ MAXN = 9216  # 9 * the 1024 language tokens one image takes
 MAXLL = 1024  # max_image_tokens: one image's rows; a request's images stack after each other
 TMAX = 2048  # the language model's prefill chunk (the merge's column bound)
 ALIGN_BYTES = LLM * MAXLL * 4  # the aligner region, bytes
-# The aligner's last GEMM output, staged in its own persistent buffer. A graph tensor there is placed
-# by address into the recipe at compile time, and Synapse plans it ONTO the front of the bound align
-# region: one launch then writes the GEMM's whole output extent into region columns 0..~407 (6x9 grid)
-# before the copy node runs, which is the story 04 second defect (reports/story04-card-verify3.md).
-# The buffer carries headroom columns past the program's `nl` because Synapse reports a PADDED
-# maxSizes[1] for a GEMM output, so the GEMM's stores run past the declared columns.
+# The aligner's last GEMM writes this persistent staging buffer instead of a graph tensor, and the
+# tower graph binds nothing else of the aligner region: Synapse plans a graph tensor's address onto
+# whatever the recipe binds, and its plan for the aligner tail landed ON the front of the bound
+# align region, so one launch rewrote region columns 0..~407 (a 6x9 grid) before anything else read
+# them (story 04's second writer; reports/story04-card-verify4.md). ``VisionTower.forward`` copies
+# the rows into the region after the launch. The buffer carries headroom columns past the program's
+# ``nl`` because Synapse reports a PADDED maxSizes for a GEMM output, so the GEMM's stores run past
+# the declared columns.
 ABUF_COLS = MAXLL + 1024  # declared rows, plus the padding a GEMM's stores can reach
 ABUF_BYTES = LLM * ABUF_COLS * 4
 EPS = 1e-6
@@ -98,7 +100,10 @@ def program_name(n_h: int, n_w: int) -> str:
 
 def build_graph(device, n_h: int, n_w: int) -> Graph:
     """One image's whole tower: the patch GEMM, 32 blocks, the final RMSNorm, the 3 x 3 merge and
-    the aligner's two GEMMs. ``vit.align`` is the persistent region the language model reads."""
+    the aligner's two GEMMs. The graph does NOT bind ``vit.align``: Synapse plans graph tensors
+    onto the addresses the recipe binds, and a launch then trampled the bound region's front columns
+    (story 04, reports/story04-card-verify4.md). It ends at the a2 GEMM writing ``vit.abuf``, and
+    ``VisionTower.forward`` copies those rows into the region afterwards with ``d2d``."""
     n, nl = n_h * n_w, align_grid(n_h) * align_grid(n_w)
     # sdpa, the batch GEMM and the pair stores all want whole 64-column blocks; the padding
     # columns carry the patch bias (a finite qkv with cos 1, sin 0) and their results go unread.
@@ -131,7 +136,6 @@ def build_graph(device, n_h: int, n_w: int) -> Graph:
 
     patches = g.input("vit.patches", (KPATCH, npad), F32)
     cs, sn = g.input("vit.cs", (HDIM, npad), F32), g.input("vit.sn", (HDIM, npad), F32)
-    align = g.input("vit.align", (LLM, MAXLL), F32)
     x = gemm(patches, KPATCH, "wpe", DIM, "wpe")
     heads = (HDIM, npad, HEADS, 1)
     for i in range(BLOCKS):
@@ -191,21 +195,14 @@ def build_graph(device, n_h: int, n_w: int) -> Graph:
     a = gemm(merged, 9 * DIM, "al.w1", LLM, "al.w1")
     a1 = g.tensor((LLM, nl), F32)
     g.node("rg_vit_gelu_f32", [a], [a1])
-    # The final GEMM writes a BOUND staging buffer, not a graph tensor. Synapse gives a graph-tensor
-    # output an address fixed at compile time, and that address lands on the front of the bound align
-    # region, so a graph tensor here rewrites other images' rows on every launch (ABUF_COLS above;
-    # evidence/story04/verify3/a2bound.log is the witness: with a bound output, the launch touches
-    # only the copy's own columns). A GEMM can write a persistent tensor; only a node that reads and
-    # writes one tensor cannot, which is why the copy into `align` stays.
+    # The final GEMM writes a BOUND staging buffer, and the graph ENDS here. Synapse places a bound
+    # graph tensor by address at compile time, and its plan put such an output (and the a1 GEMM's
+    # intermediates) ONTO the front of a bound ``vit.align``: every launch rewrote the earlier
+    # images' region rows before the copy node ran (story 04's second writer;
+    # evidence/story04/verify4/abuf_witness.log). With no align bind, the plan cannot alias it,
+    # and ``VisionTower.forward`` moves the rows into the region itself, after the launch.
     a2 = g.input("vit.abuf", (LLM, nl), F32)
     g.node("gemm", [a1, weight("al.w2", (LLM, LLM)), weight("al.w2.b", (LLM,))], [a2], GEMM_NT)
-    # the region column this image starts at (``VisionTower.forward`` uploads it before the launch):
-    # one request's images stack in the region, and the program is compiled per grid, not per request.
-    # nl travels as a node param: Synapse reports a PADDED maxSizes for the GEMM-produced ``a2``,
-    # so an index space sized from its geometry runs past the rows and rewrites the whole region
-    # (reports/story04-debug2-witness.md). The param is compile-time, which the per-grid recipe is.
-    vbase = g.input("vit.vbase", (1,), I32)
-    g.node("rg_vit_copy_f32", [a2, vbase], [align], struct.pack("i", nl))
     return g
 
 
@@ -268,10 +265,9 @@ class VisionTower:
         self.align = model._malloc(LLM * 4 * MAXLL)
         d.memset32(self.align, 0, LLM * MAXLL)
         self.abuf = model._malloc(ABUF_BYTES)  # the final aligner GEMM's staging buffer (ABUF_COLS)
-        self.vbase = model._malloc(256)  # the copy's destination column, set per launch
         model.w.update(
             {"vit.cs": self.cs, "vit.sn": self.sn, "vit.patches": self.patches, "vit.align": self.align,
-             "vit.abuf": self.abuf, "vit.vbase": self.vbase}
+             "vit.abuf": self.abuf}
         )  # fmt: skip
 
     def _program(self, n_h: int, n_w: int):
@@ -295,7 +291,12 @@ class VisionTower:
         return meta
 
     def forward(self, image, base: int = 0) -> None:
-        """Run one ``DeepSeekV41Image`` into the aligner region, at region row ``base``."""
+        """Run one ``DeepSeekV41Image`` into the aligner region, at region row ``base``.
+
+        The launch writes the aligner rows into ``vit.abuf`` (the graph never binds the region); the
+        ``d2d`` then moves them to the region's columns ``base .. base + nl``. Synapse tensor memory
+        is fastest-dimension-first, so abuf's rows and the region's columns are both runs of ``LLM``
+        consecutive f32, and one contiguous copy lands them at the right place."""
         d = self.model.device
         n_h, n_w = image.n_vit_h, image.n_vit_w
         n = n_h * n_w
@@ -318,8 +319,12 @@ class VisionTower:
         d.h2d(self.cs, cbuf)
         d.h2d(self.sn, sbuf)
         d.h2d(self.patches, pbuf)
-        d.h2d(self.vbase, np.array([base], np.int32))
         self.programs[(n_h, n_w)].launch()
+        d.sync()
+        # stage the rows into the region, clamped to its end (a row past MAXLL is dropped, as
+        # vit_copy.c did; the merge reads raw embeddings there)
+        rows = min(align_grid(n_h) * align_grid(n_w), MAXLL - base)
+        d.d2d(self.align + base * LLM * 4, self.abuf, rows * LLM * 4)
         d.sync()
 
     def snapshot(self, meta) -> np.ndarray | None:

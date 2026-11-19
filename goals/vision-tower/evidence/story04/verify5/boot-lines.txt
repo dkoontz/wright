@@ -1,0 +1,17 @@
+# verify5 boot lines (typhon, /mnt/inference/wright-vision/ds4.1/serve.log)
+# serve.log was overwritten by the drafting-off restart (step 12); these lines are
+# verbatim from the live tail during the boots.
+
+## Boot 1 — the purge boot (the qualification boot)
+start 08:14:56 UTC (purge at 08:14:44Z: cache 53M, logs 147M, ~/.cache/resin/gaudi 14M
+  -> *.purged.20261119T081444Z; sync 08:14:50Z; no Rust changed since the previous build)
+08:38:43 INFO ready after 23 min 46 s: kernels 20 s, weights 23 min 22 s (63.4 GiB per
+  card, 46 MiB/s), recipes 3 s (352 compiled, 0 from the cache), warm-up <1 s
+deepseek_v41-gaudi2 on 8 cards is ready at http://0.0.0.0:8083
+
+## Boot 2 — config restart for step 12's drafting-off half (WRIGHT_DRAFTS=0, warm cache)
+start 08:43:09 UTC
+09:01:51 INFO ready after 18 min 41 s: kernels 8 s, weights 18 min 29 s (62.2 GiB per
+  card, 57 MiB/s), recipes 3 s (144 compiled, 174 from the cache), warm-up <1 s
+(144 recipes keyed differently with drafts off; the vision tower's 12 grid programs came
+ from the cache — steps 3/5 answered identically and instantly at 0.5-1s/24 tokens)

@@ -5,10 +5,10 @@
 - **DeepSeek-V4.1-Flash answers a question about one image.** The Gaudi runner runs the checkpoint's
   vision tower (the 32-block ViT and the 3 x 3 aligner) on the cards, and the embedding graph merges
   the aligner's rows into the prompt. The `deepseek_v41-gaudi2` preset now accepts images, and one
-  `/v1/chat/completions` request can carry one image with its question. Several images in one
-  request is still in progress: each image now gets its own aligner rows in the code, but a live
-  server still answers a multi-image request with the last image (goals/vision-tower/04-several-
-  images-in-one-request.md).
+  `/v1/chat/completions` request can carry one image with its question.
+- **DeepSeek-V4.1-Flash answers a question about several images in one request.** Each image of a
+  request gets its own aligner rows, and the answers stay distinct in prompt order, across turns,
+  and across a prefill chunk boundary (goals/vision-tower/04-several-images-in-one-request.md).
 - `scripts/purge-typhon-deploy.sh` renames aside every cache a test deploy on the Gaudi host can
   replay, so a boot provably compiles everything instead of loading old recipes.
 

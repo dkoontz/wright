@@ -1,0 +1,1 @@
+{"answer": "Image 1: red, HELLO 42\nImage 2: dark blue, INVOICE 7 TOTAL 148 PAGE 3", "usage": {"prompt_tokens": 801, "completion_tokens": 31, "total_tokens": 832, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 0}}}

@@ -1,0 +1,1 @@
+{"answer": "The background is **red** and the text shows **HELLO 42**.", "usage": {"prompt_tokens": 272, "completion_tokens": 18, "total_tokens": 290, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 0}}}

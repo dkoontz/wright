@@ -1,0 +1,2 @@
+08:43:09 INFO model: DeepSeek-V4.1-Flash from /mnt/inference/models/DeepSeek-V4.1-Flash-1017, preset deepseek_v41-gaudi2
+09:01:51 INFO ready after 18 min 41 s: kernels 8 s, weights 18 min 29 s (62.2 GiB per card, 57 MiB/s), recipes 3 s (144 compiled, 174 from the cache), warm-up <1 s

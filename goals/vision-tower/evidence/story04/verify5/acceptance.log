@@ -1,0 +1,7 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+  [ds41 vision: compiling the 6x9 tower]
+launch 1 wrote rows 0..5: sentinel left in 0 of them
+ASSERT launch-1 rows survive launch 2: 0 trampled []
+launch 2's own rows 6..11: sentinel left in 0 of them
+sentinel kept elsewhere in 1012 cols, first=[12, 13, 14, 15, 16, 17]
+VERDICT: PASS

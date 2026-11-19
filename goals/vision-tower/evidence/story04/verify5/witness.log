@@ -1,0 +1,8 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+persistent: ['vit.abuf', 'vit.al.w1', 'vit.al.w1.b', 'vit.al.w2', 'vit.al.w2.b', 'vit.cs', 'vit.norm', 'vit.patches', 'vit.sn', 'vit.wpe', 'vit.wpe.b']
+stage 1 (no align bind, no d2d): lost=0 first=[]
+stage 2a (launch 1 + d2d base 0): lost=6 first=[0, 1, 2, 3, 4, 5]
+stage 2b (launch 2, BEFORE its d2d): lost=6 first=[0, 1, 2, 3, 4, 5]
+  launch-1 rows before d2d 2: trampled=[]
+stage 2c (after d2d 2): lost=12 first=[0, 1, 2, 3, 4, 5, 6, 7]; launch-1 trampled=[]
+  abuf nonzero cols=6, align[6]==abuf[0]: True, align[0]==abuf[0]: False

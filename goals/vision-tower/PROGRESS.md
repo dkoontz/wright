@@ -3,6 +3,17 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-19 — Story 04 PASS on cards (verify 5): the tower graph no longer binds the align region
+
+The second writer was Synapse's memory plan, not a kernel: a recipe plans its graph tensors into
+the ranges it binds, and the bound 20 MiB `vit.align` was the only one — the a1 GEMM's output was
+PLANNED onto the region's front. The cure removes the bind: the tower ends at the a2 GEMM writing
+persistent `vit.abuf`, and `forward` copies the rows into the region with one stream-ordered `d2d`
+(`vit.vbase` and the copy node are gone). Acceptance probe PASS (round 4's probe FAIL was our own
+sentinel refill between the launches); purge boot 352 compiled / 0 cached; checklist steps 2-12
+all PASS, drafting on and off. Story 04 criteria checked; uncommitted, ready to commit.
+`reports/story04-card-verify5.md`.
+
 ## 2026-11-19 — Story 04 verify 2: FAIL; second writer confirmed, boot 2 unused (worker 14)
 
 The server run of the purge boot (352 compiled, 0 from cache, ready 06:06 UTC) still

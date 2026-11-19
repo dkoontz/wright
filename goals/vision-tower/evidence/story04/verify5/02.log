@@ -1,0 +1,15 @@
+Traceback (most recent call last):
+  File "/mnt/inference/wright-vision/ds4.1/repo/goals/vision-tower/evidence/story04/verify5/run_step.py", line 95, in main
+    content = j["choices"][0]["message"]["content"]
+              ~^^^^^^^^^^^
+KeyError: 'choices'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/mnt/inference/wright-vision/ds4.1/repo/goals/vision-tower/evidence/story04/verify5/run_step.py", line 122, in <module>
+    main()
+  File "/mnt/inference/wright-vision/ds4.1/repo/goals/vision-tower/evidence/story04/verify5/run_step.py", line 98, in main
+    content, usage = p.decode(errors="replace")[:400], {}
+                     ^^^^^^^^
+AttributeError: 'str' object has no attribute 'decode'. Did you mean: 'encode'?

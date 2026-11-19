@@ -4,8 +4,10 @@ go, the media-table groups a step gets, and the three sites the story needs.
 
 The three sites (goals/vision-tower/reports/story-validation-map.md, story 04 section):
 
-1. the tower's last node must write each image at its own region rows, told to it at launch time by
-   a persistent tensor (``vit.vbase``), because the tower program is compiled once per grid shape;
+1. the tower graph must not bind the align region at all (Synapse plans its graph tensors onto the
+   bound addresses, and the plan tramples the region's front; story 04 round 5): it ends at the
+   aligner GEMM writing ``vit.abuf``, and ``VisionTower.forward`` copies each image's rows into the
+   region at its own row, with ``d2d``, after the launch;
 2. the step's media table (``vit.vmeta``) must list every image whose span reaches the step. The
    Rust fill does that (`media_table` in crates/resin-gaudi/src/ds41/mod.rs); its own unit tests run
    under ``cargo test -p resin-gaudi``, and the Python model of it lives in ``vision.vmeta_groups``;
@@ -175,43 +177,37 @@ def test_the_media_table_size_agrees_across_python_rust_and_the_kernel() -> None
     assert "VMETA_WORDS" in _source(LAYERS, "embed_graph")
 
 
-def test_the_copy_writes_at_a_per_launch_region_row() -> None:
-    """The tower's last node takes two geometry values. The destination row is per LAUNCH, so it
-    must reach the kernel as tensor data (``vit.vbase``): a param is part of the graph definition,
-    so it is part of the recipe's cache key (synapse/graph.py ``Graph._record``), while the program
-    cache is keyed by grid shape alone. The ROW COUNT is per program, so it is a param: Synapse
-    reports a padded maxSizes for the GEMM-produced src, and an index space sized from it writes
-    the whole region (glue.cpp geom_vit_copy, reports/story04-debug2-witness.md).
+def test_the_tower_graph_never_binds_the_align_region() -> None:
+    """Story 04's second writer was Synapse's own placement: it plans graph tensors onto the
+    addresses a recipe binds, so a tower graph that binds ``vit.align`` tramples the earlier images'
+    region rows on every launch (reports/story04-card-verify4.md). The region therefore stays out of
+    the tower's recipe entirely: the graph ends at the a2 GEMM writing ``vit.abuf``, and
+    ``VisionTower.forward`` performs the region copy itself, after the launch.
     """
     build = _source(VISION, "build_graph")
-    assert 'g.input("vit.vbase"' in build, "the copy lost its runtime offset tensor"
-    assert re.search(r'rg_vit_copy_f32", \[a2,\s*\n?\s*vbase\], \[align\],\s*struct\.pack\("i", nl\)\)', build), (
-        "the copy node no longer reads the offset tensor with the row count as a param"
+    assert 'g.input("vit.align"' not in build, (
+        "the tower graph binds the align region again: Synapse will plan its tensors onto it"
     )
-    assert "vit.vbase" in _source(VISION, "VisionTower", "__init__"), (
-        "the offset tensor is not a model buffer that _op can bind"
+    assert "rg_vit_copy_f32" not in build, "the copy node is back inside the trampled graph"
+    assert "vit.vbase" not in build, "the graph reads the region-row tensor no node needs anymore"
+    fwd = _source(VISION, "VisionTower", "forward")
+    assert "self.programs[(n_h, n_w)].launch()" in fwd, "forward no longer launches the tower"
+    launch, sync = fwd.index("launch()"), fwd.index("d.d2d(")
+    assert sync > launch, "the region copy runs before the launch that fills the staging buffer"
+    assert re.search(r"d\.d2d\(\s*self\.align \+ base \* LLM \* 4,\s*self\.abuf,\s*rows \* LLM \* 4\s*\)", fwd), (
+        "the copy no longer moves abuf's rows into the region at the image's base"
     )
-    assert "meta_i32(vbase" in COPY, "the kernel ignores the offset tensor"
-    assert "base + c0" in COPY or "base + u / nb" in COPY, (
-        "the kernel's column is not offset by the region row"
-    )
-    assert "col >= live" in COPY, "a row past the region would be written, not dropped"
-    copy_geom = _func_body(GLUE, "geom_vit_copy")
-    assert "nodeParams" in copy_geom, (
-        "geom_vit_copy sizes the index space from tensor geometry again: the padded-maxSizes bug"
-    )
-    assert "sz(p" not in copy_geom, (
-        "geom_vit_copy reads a tensor's maxSizes; a GEMM intermediate's is padded"
+    assert "MAXLL - base" in fwd, "the copy no longer clamps to the region's end"
+    assert "vit.vbase" not in _source(VISION, "VisionTower", "__init__"), (
+        "the region-row tensor is still allocated although no node reads it"
     )
 
 
 def test_the_final_aligner_gemm_writes_a_persistent_staging_buffer() -> None:
-    """The aligner's last GEMM must not write a graph tensor (story 04's second writer): Synapse
-    places a graph-tensor output by address at compile time, and that address lands on the front of
-    the bound ``vit.align`` region, so every launch rewrites the earlier images' rows there
-    (evidence/story04/verify3/a2bound.log). It writes the persistent ``vit.abuf`` instead, which
-    needs headroom columns because Synapse reports a padded maxSizes for a GEMM output and the
-    stores reach past the declared columns.
+    """The aligner's last GEMM must write the persistent ``vit.abuf``, and the program must end
+    there. A graph-tensor output at that address is placed by Synapse onto the bound align region
+    (the story 04 second writer), and the buffer needs headroom columns because Synapse reports a
+    padded maxSizes for a GEMM output and the stores reach past the declared columns.
     """
     build = _source(VISION, "build_graph")
     assert 'a2 = g.input("vit.abuf"' in build, (
@@ -220,7 +216,6 @@ def test_the_final_aligner_gemm_writes_a_persistent_staging_buffer() -> None:
     assert re.search(r'g\.node\("gemm", \[a1, weight\("al\.w2"[^\]]*\], \[a2\], GEMM_NT\)', build), (
         "the final aligner GEMM no longer writes the staging buffer"
     )
-    assert 'g.node("rg_vit_copy_f32", [a2' in build, "the copy into the align region is gone"
     assert "vit.abuf" in _source(VISION, "VisionTower", "__init__"), (
         "the staging buffer is not a model buffer that _op can bind"
     )
@@ -235,15 +230,13 @@ def test_the_final_aligner_gemm_writes_a_persistent_staging_buffer() -> None:
     )
 
 
-def test_forward_uploads_the_base_before_each_launch() -> None:
-    """The per-launch value is an upload, so it must land before the launch it belongs to."""
+def test_forward_uploads_the_inputs_before_each_launch() -> None:
+    """The per-image values are uploads, so they must land before the launch they belong to."""
     body = _source(VISION, "VisionTower", "forward")
     assert body, "VisionTower.forward is gone"
-    assert re.search(r"d\.h2d\(\s*self\.vbase,\s*np\.array\(\[base\], np\.int32\)\s*\)", body), (
-        "forward no longer uploads the region row"
-    )
-    assert body.index("self.vbase") < body.index("launch()"), (
-        "the region row upload moved after the launch"
+    assert re.search(r"d\.h2d\(self\.patches, pbuf\)", body), "forward no longer uploads patches"
+    assert body.index("d.h2d(self.patches") < body.index("launch()"), (
+        "the input upload moved after the launch"
     )
 
 

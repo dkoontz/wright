@@ -6,12 +6,12 @@ Requires: #2
 
 ## Acceptance criteria
 
-- [ ] Given the server serves the pinned DeepSeek model, when I POST one request
+- [x] Given the server serves the pinned DeepSeek model, when I POST one request
       with two different base64 data-URL PNGs and a question that needs both,
       then I get 200 and an answer that describes each image correctly.
-- [ ] Given three different images in one request, when I POST it, then the
+- [x] Given three different images in one request, when I POST it, then the
       answer describes all three, not the last one three times.
-- [ ] Given one image in an earlier turn and another in the current turn, when I
+- [x] Given one image in an earlier turn and another in the current turn, when I
       ask about both, then the answer keeps them distinct.
 - [x] Given any machine without Gaudi cards, when I run
       `uv run --no-sync python -m pytest -q tests/test_ds41_multimage_vision.py
@@ -70,3 +70,15 @@ its own intermediates (0..406 for a 6x9 grid, 0..889 for 12x18), so a
 second image's launch tramples the first image's rows. Single images are
 unaffected, which is why step 2 passes. Evidence and the next lead:
 `reports/story04-card-verify2.md`, `evidence/story04/verify2/`.
+
+## Result (card verify 5, 2026-11-19): PASS
+
+The hazard was removed instead of hunted: the tower graph no longer binds the
+aligner region at all. It ends at the aligner's last GEMM writing the persistent
+`vit.abuf`, and `VisionTower.forward` moves the rows into the region with one
+`d2d` after the launch. The acceptance probe (two stacked launches, one card) and
+checklist steps 2-12 all pass on the purge boot (352 compiled, 0 from the cache):
+every multi-image answer names its own image, in request order, with drafting on
+and off, across turns, and across a prefill chunk boundary. Evidence, per-step
+verdicts, and what the second writer actually was: `reports/story04-card-verify5.md`,
+`evidence/story04/verify5/`.
