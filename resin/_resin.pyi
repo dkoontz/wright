@@ -550,6 +550,8 @@ class DeepSeekV41Image:
     def start(self, /) -> int: ...
     @property
     def types(self, /) -> tuple[int, ...]: ...
+    @property
+    def digest(self, /) -> str: ...
 
 @final
 class DeepSeekV41Media:
@@ -1436,6 +1438,7 @@ class RunnerMetrics:
         spec_verify_rows: int = 0,
         vision_images: int = 0,
         vision_seconds: float = 0.0,
+        vision_cache_hits: int = 0,
         dp_attention_sync_wait_seconds: "dict[str, Any] | None" = None,
     ) -> RunnerMetrics: ...
     def as_dict(self, /) -> "dict[str, Any]":
@@ -1456,6 +1459,8 @@ class RunnerMetrics:
     def vision_images(self, /) -> int: ...
     @property
     def vision_seconds(self, /) -> float: ...
+    @property
+    def vision_cache_hits(self, /) -> int: ...
 
 @final
 class SamplingParams:

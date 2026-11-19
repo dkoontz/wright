@@ -427,6 +427,12 @@ impl MetricsEncoder {
             r.vision_seconds,
             &[],
         );
+        self.counter(
+            "vision_cache_hits_total",
+            "Images this rank served from its align-row cache, skipping the tower.",
+            r.vision_cache_hits as f64,
+            &[],
+        );
         if drafts > 0 {
             self.gauge(
                 "spec_accept_rate",

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 
 from resin import ForwardOutput, RunnerConfig, RunnerMetrics
@@ -233,7 +232,6 @@ class DeepSeekV41GaudiRunner:
         # the executor's own counters, read with no Python beyond this wrapper (story 11 adds the
         # vision counters, which only the Python step program can see)
         self._executor_metrics = self.executor.metrics_snapshot
-        self._vision_images, self._vision_seconds = 0, 0.0
         self._speculation = _NativeStats(self.executor, self._speculation)
         if self.native_ranks is not None:
             self.executor.attach_ranks(self.native_ranks)
@@ -284,17 +282,23 @@ class DeepSeekV41GaudiRunner:
 
     def metrics_snapshot(self) -> RunnerMetrics:
         """This rank's cumulative observations: the executor's speculation counters, plus the vision
-        work that ``_forward_vision`` counts here (story 11). Every tensor-parallel rank runs the
-        same tower, so every rank reports the same image count and seconds."""
+        work of this rank's tower. Every tensor-parallel rank runs the same tower, so every rank
+        reports the same image count and seconds. The counts come from the tower itself
+        (``VisionTower.counts``), which times only its launches: a repeat that the align cache
+        answers with a copy adds neither an image nor a second (story 07), and
+        ``vision_cache_hits`` shows those answers."""
         self._sync_speculation()
         native = self._executor_metrics()
+        tower = getattr(self.model, "vision", None)
+        hits, images, seconds = tower.counts() if tower is not None else (0, 0, 0.0)
         return RunnerMetrics(
             forward_execution_seconds=native.forward_execution_seconds,
             spec_draft_tokens=self._speculation.drafts,
             spec_accepted_tokens=self._speculation.accepted,
             spec_verify_rows=self._speculation.blocks,
-            vision_images=self._vision_images,
-            vision_seconds=self._vision_seconds,
+            vision_images=images,
+            vision_seconds=seconds,
+            vision_cache_hits=hits,
             dp_attention_sync_wait_seconds=native.dp_attention_sync_wait_seconds,
         )
 
@@ -309,13 +313,12 @@ class DeepSeekV41GaudiRunner:
     def _forward_vision(self, plan):
         # A vision plan's step: every rank runs the tower on the plan's images (each computes the
         # same aligner rows, so nothing is exchanged), tells the fill where the spans are, and
-        # hands the plan to the native executor (which refuses media it was not told about).
+        # hands the plan to the native executor (which refuses media it was not told about). The
+        # tower counts its own work (story 11) and answers a repeated image from its align cache
+        # with one copy, which the metrics show as a cache hit and no tower time (story 07).
         if any(image is not None for image in plan.media):
             # one launch per image, each writing its own region rows (story 04 keeps them distinct)
-            started = time.perf_counter()
             meta = self.model.vision.run(plan.media)
-            self._vision_images += len(meta)
-            self._vision_seconds += time.perf_counter() - started
             self.executor.set_media(meta, self.model.vision.snapshot(meta))
         else:
             self.executor.set_media([])

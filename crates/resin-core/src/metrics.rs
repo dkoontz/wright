@@ -19,6 +19,9 @@ pub struct RunnerMetricsSnapshot {
     /// Seconds this rank spent in vision-tower launches (cumulative).
     #[serde(default)]
     pub vision_seconds: f64,
+    /// Images this rank served from its align-row cache instead of the tower (cumulative).
+    #[serde(default)]
+    pub vision_cache_hits: u64,
     pub dp_attention_sync_wait_seconds: Option<Histogram>,
 }
 

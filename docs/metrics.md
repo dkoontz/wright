@@ -153,6 +153,7 @@ snapshot = RunnerMetrics(
     spec_verify_rows=40,
     vision_images=3,
     vision_seconds=0.42,
+    vision_cache_hits=1,
     dp_attention_sync_wait_seconds=None,  # Optional exponential histogram.
 )
 ```
@@ -174,14 +175,16 @@ collectives. Ordinary runners need neither method. `forward`,
 | Blocking host DP coordination    | `resin:dp_attention_sync_wait_seconds`                                                                   |
 | Images through the vision tower  | `resin:vision_images_total`                                                                              |
 | Vision-tower launch time         | `resin:vision_seconds_total`                                                                             |
+| Repeated images served by cache  | `resin:vision_cache_hits_total`                                                                          |
 
 A vision runner adds the image work that the engine's token counters cannot
 see: `vision_images_total` counts each image the rank pushed through the tower,
 and `vision_seconds_total` sums the seconds each tower pass took (launch plus
-the staging copies). Both stay flat for a text-only request. A repeat request
-advances them whenever its plan still carries the image, even when the prefix
-cache holds the image's span, so the counters also show whether the tower's
-work was reused. Under tensor parallelism every rank runs the same tower, so,
+the staging copies). Both stay flat for a text-only request. DeepSeek-V4.1's
+tower also keeps each image's aligner rows in a small cache of the last eight
+images, keyed by the image's content digest, and counts a repeat served from it
+in `vision_cache_hits_total`: such a repeat copies the rows on the device and
+adds neither an image nor a second. Under tensor parallelism every rank runs the same tower, so,
 like the speculation counters, each rank's series carries the same value. CPU media preparation is not in either number; the
 preparation cache's hits and misses come from `_media_preparation_cache_info`,
 not `/metrics`.

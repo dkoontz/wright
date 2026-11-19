@@ -530,6 +530,10 @@ pub(crate) struct DeepSeekV41Image {
     #[pyo3(get, name = "n_vit_w")]
     width: usize,
     types: Vec<u32>,
+    /// The content digest of this image's grid and patch values (see `DeepSeekV41Media`'s digest,
+    /// which covers an entire request's images and their positions). A runner keys its vision-work
+    /// cache by it: the patches are non-writable, so the digest cannot fall behind its image.
+    digest: String,
 }
 #[pymethods]
 impl DeepSeekV41Image {
@@ -548,6 +552,10 @@ impl DeepSeekV41Image {
     #[getter]
     fn types(&self, py: Python<'_>) -> PyResult<Py<PyTuple>> {
         tuple(py, self.types.iter().copied())
+    }
+    #[getter]
+    fn digest(&self) -> &str {
+        &self.digest
     }
 }
 impl DeepSeekV41Image {
@@ -574,12 +582,22 @@ impl DeepSeekV41Image {
         {
             return Err(error("image token types do not match the 3x3 aligner grid"));
         }
+        let mut hash = Sha256::new();
+        Digest::update(&mut hash, b"resin.deepseek.image.v1");
+        Digest::update(&mut hash, (height as u64).to_le_bytes());
+        Digest::update(&mut hash, (width as u64).to_le_bytes());
+        Digest::update(&mut hash, bytemuck::cast_slice(&patches.data));
         Ok(Self {
             start,
             patches: array(py, patches)?,
             height,
             width,
             types,
+            digest: hash
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
         })
     }
 }

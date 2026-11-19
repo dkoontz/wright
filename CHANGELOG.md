@@ -14,6 +14,12 @@
   tower pass adds its image and its seconds; a text-only request leaves both counters
   equal. A repeated image still pays the full tower pass, which those counters now show
   (goals/vision-tower/11-image-work-in-metrics.md, 07-repeat-an-image-without-repeat-work.md).
+- **A repeated image reuses its earlier vision work.** DeepSeek-V4.1's tower keeps each image's
+  aligner rows in a cache of the last eight images per rank (160 MiB), keyed by the image's content
+  digest. A repeat of a cached image copies those rows on the device instead of running the 32-block
+  tower: `/metrics` shows `resin:vision_cache_hits_total` advance while `resin:vision_images_total`
+  and `resin:vision_seconds_total` stay put. A repeat costs about 0.01 s of device time instead of
+  0.22 s (goals/vision-tower/07-repeat-an-image-without-repeat-work.md).
 - `scripts/purge-typhon-deploy.sh` renames aside every cache a test deploy on the Gaudi host can
   replay, so a boot provably compiles everything instead of loading old recipes.
 

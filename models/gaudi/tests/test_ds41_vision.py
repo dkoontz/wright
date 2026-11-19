@@ -208,6 +208,60 @@ def test_pinned_image_matches_the_checkpoint_reference(device, tmp_path):
     )
 
 
+def test_a_repeated_image_reuses_its_aligner_rows(device, tmp_path):
+    """story 07 on one card: the second forward of one image copies its staged rows instead of
+    launching the tower, and the rows it leaves are the rows the launch produced."""
+    from resin.recipe import DeepSeekV41Image
+    from resin_models_gaudi.deepseek_v41.vision import LLM, MAXLL
+
+    if not (CKPT / "config.json").exists():
+        pytest.skip(f"no checkpoint at {CKPT}")
+    ip = _ref("image_processor")
+    args = _Args()
+    png = tmp_path / "pinned.png"
+    _pinned_png(png)
+    patches, n_vit_h, n_vit_w, n_llm_h, n_llm_w = ip.load_image({"url": str(png)}, args)
+    rows = n_llm_h * n_llm_w
+    image = DeepSeekV41Image(
+        start=0,
+        patches=np.ascontiguousarray(patches.to(torch.float32).numpy()),
+        n_vit_h=n_vit_h,
+        n_vit_w=n_vit_w,
+        types=tuple(ip.image_token_types(n_llm_h, n_llm_w).tolist()),
+    )
+    other = DeepSeekV41Image(
+        start=0,
+        patches=np.ascontiguousarray(
+            (patches.to(torch.float32).numpy() * 0.5 + 0.25)
+        ),
+        n_vit_h=n_vit_h,
+        n_vit_w=n_vit_w,
+        types=tuple(ip.image_token_types(n_llm_h, n_llm_w).tolist()),
+    )
+    assert image.digest != other.digest, "the digest must separate different pixels"
+
+    tower = _tower()(device)
+    tower.forward(image)
+    hits, launches, seconds = tower.counts()
+    assert (hits, launches) == (0, 1), "the first forward must launch the tower once"
+    assert seconds > 0.0, "a tower launch must report its seconds"
+    want = device.d2h(tower.align, LLM * rows, np.float32).copy()
+
+    device.memset32(tower.align, 0, LLM * MAXLL)
+    tower.forward(image)
+    assert tower.counts()[:2] == (1, 1), "the repeat did not skip the tower from the cache"
+    assert tower.counts()[2] == seconds, "the repeat added tower seconds"
+    got = device.d2h(tower.align, LLM * rows, np.float32)
+    assert np.array_equal(got, want), "the cached rows differ from the launch's rows"
+
+    # a different image of the same grid is a different key: it launches, and the first image still hits
+    device.memset32(tower.align, 0, LLM * MAXLL)
+    tower.forward(other)
+    assert tower.counts()[:2] == (1, 2), "different pixels must not share a cache entry"
+    tower.forward(image)
+    assert tower.counts()[:2] == (2, 2), "the first image stopped answering its repeats"
+
+
 def test_greedy_answer_about_the_pinned_image(device, tmp_path):
     """a pinned image, asked greedily: the model answers with the word the pinned run answered"""
     if not os.environ.get("WRIGHT_VISION_E2E"):

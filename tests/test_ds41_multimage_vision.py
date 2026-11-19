@@ -192,7 +192,9 @@ def test_the_tower_graph_never_binds_the_align_region() -> None:
     assert "vit.vbase" not in build, "the graph reads the region-row tensor no node needs anymore"
     fwd = _source(VISION, "VisionTower", "forward")
     assert "self.programs[(n_h, n_w)].launch()" in fwd, "forward no longer launches the tower"
-    launch, sync = fwd.index("launch()"), fwd.index("d.d2d(")
+    # story 07 added an earlier d2d (the align cache's hit path), so look past the launch
+    launch = fwd.index("launch()")
+    sync = fwd.index("d.d2d(", launch)
     assert sync > launch, "the region copy runs before the launch that fills the staging buffer"
     assert re.search(r"d\.d2d\(\s*self\.align \+ base \* LLM \* 4,\s*self\.abuf,\s*rows \* LLM \* 4\s*\)", fwd), (
         "the copy no longer moves abuf's rows into the region at the image's base"

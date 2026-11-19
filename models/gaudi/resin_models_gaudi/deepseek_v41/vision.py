@@ -14,6 +14,7 @@ kernel's row order (see ``prepare_vision``)."""
 from __future__ import annotations
 
 import struct
+import time
 
 import numpy as np
 
@@ -27,6 +28,7 @@ KPATCH = 3 * PATCH * PATCH  # 588
 LLM = DIM * 5  # the language model's hidden size, 5120
 MAXN = 9216  # 9 * the 1024 language tokens one image takes
 MAXLL = 1024  # max_image_tokens: one image's rows; a request's images stack after each other
+MAX_ALIGN_ROWS = 8 * MAXLL  # the align cache's rows: 8 images' rows staged aside (story 07)
 TMAX = 2048  # the language model's prefill chunk (the merge's column bound)
 ALIGN_BYTES = LLM * MAXLL * 4  # the aligner region, bytes
 # The aligner's last GEMM writes this persistent staging buffer instead of a graph tensor, and the
@@ -251,6 +253,16 @@ def media_images(media) -> list:
     return [image for item in media if item is not None for image in item.images]
 
 
+def image_key(image) -> str:
+    """The align cache's content key for one ``DeepSeekV41Image``: its content digest
+    (``resin.deepseek.image.v1`` over the grid and every patch value, media_payload.rs).
+
+    A tower pass reads nothing else (the weights are constant), so equal keys mean identical tower
+    input — never another image's rows. The patches are non-writable (``media_payload::array``), so
+    a key cannot fall behind the image it came from."""
+    return image.digest
+
+
 class VisionTower:
     """The compiled vision programs of one rank. ``forward`` runs one image and leaves its aligner
     rows in the device region the embedding graph merges."""
@@ -265,6 +277,13 @@ class VisionTower:
         self.align = model._malloc(LLM * 4 * MAXLL)
         d.memset32(self.align, 0, LLM * MAXLL)
         self.abuf = model._malloc(ABUF_BYTES)  # the final aligner GEMM's staging buffer (ABUF_COLS)
+        # the align cache: MAX_ALIGN_ROWS staged rows (160 MiB) and its content keys, row 1024 * slot
+        self.slots = model._malloc(MAX_ALIGN_ROWS * LLM * 4)
+        # content key -> slot, in least- to most-recently-used order
+        self._lru: dict[str, int] = {}
+        # cumulative: repeats served from the cache, tower launches, and the seconds in those
+        # launches (the cache's copies are not tower work, so they are not in the seconds)
+        self._cache_hits, self._tower_launches, self._tower_seconds = 0, 0, 0.0
         model.w.update(
             {"vit.cs": self.cs, "vit.sn": self.sn, "vit.patches": self.patches, "vit.align": self.align,
              "vit.abuf": self.abuf}
@@ -281,14 +300,21 @@ class VisionTower:
         return prog
 
     def run(self, media) -> list[tuple[int, int, int, int]]:
-        """Run every image of a plan's media into its own region rows, and return the fill's media
+        """Put every image of a plan's media into its own region rows, and return the fill's media
         rows (story 04: one request's images stay distinct; the launches are serial, so the shared
-        patch and rope scratch needs no per-image copy)."""
+        patch and rope scratch needs no per-image copy). A repeat of an earlier image reuses its
+        staged rows and skips the tower (story 07); ``cache_counts`` shows the hits."""
         meta = self.meta(media)
         images = media_images(media)
         for image, (_, _, _, base) in zip(images, meta, strict=True):
             self.forward(image, base)
         return meta
+
+    def counts(self) -> tuple[int, int, float]:
+        """Cumulative since the start: (repeats served from the align cache, images launched through
+        the tower, the seconds those launches took). The align cache answers a repeat with one
+        device copy, so a hit adds to neither the launches nor the seconds (story 07)."""
+        return self._cache_hits, self._tower_launches, self._tower_seconds
 
     def forward(self, image, base: int = 0) -> None:
         """Run one ``DeepSeekV41Image`` into the aligner region, at region row ``base``.
@@ -307,6 +333,18 @@ class VisionTower:
             # forward ends the inference actor and the server (story 14), and the merge leaves such
             # rows as raw embeddings anyway.
             return
+        # the align cache (story 07): a repeat of an earlier image copies its staged rows into the
+        # region and skips the uploads, the launch, and the first sync
+        key = image_key(image)
+        slot = self._lru.get(key)
+        if slot is not None:
+            self._lru.move_to_end(key)
+            self._cache_hits += 1
+            rows = min(align_grid(n_h) * align_grid(n_w), MAXLL - base)
+            d.d2d(self.align + base * LLM * 4, self.slots + slot * MAXLL * LLM * 4, rows * LLM * 4)
+            d.sync()
+            return
+        started = time.perf_counter()
         self._program(n_h, n_w)
         npad = -(-n // 64) * 64
         tab = cos_sin(n_h, n_w)
@@ -325,7 +363,27 @@ class VisionTower:
         # vit_copy.c did; the merge reads raw embeddings there)
         rows = min(align_grid(n_h) * align_grid(n_w), MAXLL - base)
         d.d2d(self.align + base * LLM * 4, self.abuf, rows * LLM * 4)
+        if rows == align_grid(n_h) * align_grid(n_w):
+            # the whole image fits the region, so its rows are worth keeping (a span clamped by the
+            # region's end would stage fewer rows than a later hit asks for)
+            self._stage(key, rows)
         d.sync()
+        self._tower_launches += 1
+        self._tower_seconds += time.perf_counter() - started
+
+    def _stage(self, key, rows: int) -> None:
+        """Keep the launch's rows in the align cache. Rows live at row ``1024 * slot``; a full cache
+        evicts its least-recently-used image and reuses that slot (8 slots, 160 MiB per rank)."""
+        if key in self._lru:
+            self._lru.move_to_end(key)
+            return
+        slot = 0
+        if len(self._lru) == MAX_ALIGN_ROWS // MAXLL:
+            _, slot = self._lru.popitem(last=False)
+        self._lru[key] = slot
+        self.model.device.d2d(
+            self.slots + slot * MAXLL * LLM * 4, self.abuf, rows * LLM * 4
+        )  # fmt: skip
 
     def snapshot(self, meta) -> np.ndarray | None:
         """The aligner rows the images of ``meta`` fill, raw bytes (for the step frame)."""
