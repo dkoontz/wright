@@ -2,6 +2,18 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-19 — Story 07 round 3 on cards: PASS, the align cache reuses correctly (worker, task_502d7372d2bb)
+
+Repo b8c4813, purge boot (ready 24 min 53 s, 352 compiled / 0 cached, no maturin
+— Python only). `_stage` now gives each new key a FREE slot; eviction reuses the
+freed slot. All checks pass: V2 hit 0.6 s with images +0 / seconds +0 / hits +1
+per rank; V4 (red42 with blue99 resident, round 2's collision) answers red /
+HELLO 42; V6 ([red42, blue99]) answers both correctly and distinctly on hits;
+V8 (one pixel changed) is a cold pass, not a hit. One loose end: V4b, a
+byte-identical repeat, answers correctly but moves no counter, so
+`vision_cache_hits_total` under-reads on that path — a metrics story, not a
+correctness one. CHANGELOG reuse claim restored. Cards freed at 768 MiB.
+`evidence/story07/fix3/`, `reports/story07-align-cache.md` round 3.
 ## 2026-11-19 — Story 07 round 2 on cards: crash fixed, a hit returns the wrong image's rows (worker, task_9b06ced4a4ee)
 
 Repo 581c124, purge boot (ready ~22 min 58 s, 352 compiled / 0 cached, no maturin

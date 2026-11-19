@@ -1,0 +1,6 @@
+6ea249695e982eae31bb980b98ef51aab8f60578c720ea701d8339fbff9d832b  /tmp/red42.png
+3670826ab4d0a011985a45a78b90af16005ecaf8859ed2af824f300609ec89e0  /tmp/blue99.png
+vision_images_total 0
+vision_seconds_total 0.0000
+vision_cache_hits_total 0
+prefix_cache_hits_total 0

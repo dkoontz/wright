@@ -55,3 +55,23 @@ and one prefix hit on its repeat; short prompts never do) pass. Round 3 must
 allocate a free slot per key, plus a CPU guard that stages two images and
 asserts different slots. The crash this round fixes was the story 14 class, so
 story 14's priority stands.
+
+## Result (round 3, free-slot allocation on cards, 2026-11-19): PASS
+
+Repo b8c4813, purge boot, all checks pass (`reports/story07-align-cache.md`
+round 3, `evidence/story07/fix3/`). A repeat now reuses the earlier image's
+rows and answers from them:
+
+- Same image, different question: `vision_cache_hits_total` +1 per rank,
+  `vision_images_total` and `vision_seconds_total` +0, answer still correct,
+  0.6 s wall.
+- The round 2 collision is gone: red42 answered after blue99 was cached
+  returns red / HELLO 42, not blue99's content.
+- Two images in one request: both answered correctly and distinctly (the
+  story 04 x 07 check), on cache hits with no tower launches.
+- One pixel changed: a cold pass, +1 image per rank, not a hit.
+
+One gap for a later round: a byte-identical repeat of an image request
+(V4b) can reuse the earlier answer without moving any counter, so the
+hit counter under-reads on that path. The story's goal holds; the
+counter is the loose end.

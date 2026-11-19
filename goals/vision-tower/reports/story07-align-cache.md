@@ -160,3 +160,56 @@ slots. Round 2's container guard passes because no test ever stages two images.
 
 `serve-stop.sh` ran clean. `hl-smi` shows 8 cards at 768 MiB. The CHANGELOG reuse
 claim stays reverted, since V4 and V6 disprove it.
+
+---
+
+# Round 3 (fix commit b8c4813, 2026-11-19): PASS
+
+`_stage` now gives a new key the lowest FREE slot, and eviction reuses the
+freed slot (vision.py:382-388). A CPU guard runs the real `_stage` with a fake
+device and asserts two images land on two slots. Verdict: **PASS**. Evidence:
+`goals/vision-tower/evidence/story07/fix3/`.
+
+## Boot
+
+- Purge: server down, cache and logs renamed aside
+  (`*.purged.20261119T121826Z`). Python-only change; no maturin. Sync checked
+  by grepping the free-slot line in the deploy's vision.py.
+- serve.sh, purge cache: `ready after 24 min 53 s: kernels 20 s, weights 24 min
+  28 s (63.4 GiB per card, 44 MiB/s), recipes 3 s (352 compiled, 0 from the
+  cache)`. The 32x64 tower compiled on the first image call (12:43:45).
+
+## V table
+
+Metrics are the sum over ranks 0-7, before and after each call. A cold pass
+adds 8 images (1 per rank); a hit adds 8 hits (or a multiple, when the
+request's step programs re-enter `_forward_vision`). temperature 0,
+max_tokens 64. The sequence starts with a cold red42 load, which gives V2 its
+resident image.
+
+| # | Request | Expected | Observed | Verdict |
+|---|---|---|---|---|
+| c1 | red42, cold load for V2 | images +1/rank, hits +0 | images +8, seconds +6.5371 (incl. tower compile), hits +0, answer red / HELLO 42 | PASS |
+| V2 | red42, "one line only" (HIT) | images +0, seconds +0, hits +1/rank, answer HELLO 42 | images +0, seconds +0, hits +8, answer "HELLO 42" in 0.6 s | PASS |
+| V3 | blue99 (cold) | images +1/rank, hits +0 | images +8, seconds +0.7295, hits +0, answer blue / HELLO 99 | PASS |
+| V4 | red42, V1's question, with blue99 resident (the round-2 collision) | HIT, images +0, answer red / HELLO 42 | images +0, seconds +0, hits +8, answer red / HELLO 42 | PASS |
+| V5 | V4 repeated byte-identical | HIT, same answer | bodies byte-identical, hits +8, images +0, answer identical to V4 | PASS |
+| V6 | [red42, blue99], "each image color+text" (story 04 x 07) | hits, images +0, two distinct correct answers | images +0, seconds +0, hits +32, Image 1 red/HELLO 42, Image 2 blue/HELLO 99 | PASS |
+| V4b | red42 again, byte-identical to V4, after V6 | HIT, answer red | answer red / HELLO 42, images +0, seconds +0, hits +0 | PASS on the answer; counter gap below |
+| V8 | red42 with one pixel changed | cold: images +1/rank, not a hit, answer correct | images +8, seconds +0.7300, answer red / HELLO 42 | PASS |
+
+## V4b: a correct answer that moves no counter
+
+V4b repeats V4's body byte-identically. The answer is right, and no counter
+moves: no images, no seconds, no hits. The reuse happened below the point
+where the tower counts, so `vision_cache_hits_total` under-reads on this
+path. Nothing user-visible is wrong; the metric just understates the reuse.
+A later round can name that path (or make it go through the align cache and
+count itself). This matches the round-1 note that an identical prompt scores
+no prefix hit either.
+
+## Round 2's bug, closed
+
+Round 2's collision needs two different images in the cache. c1 staged red42
+in slot 0 and V3 staged blue99 in slot 1. V4's answer, red / HELLO 42, proves
+the two keys now own separate slots. V6 proves it again in one request.
