@@ -15,6 +15,22 @@ trampled rows, which is why story 02 and step 2 pass. Next lead: `vit_gelu`'s
 not nl); the witness needs no server. Fix KEPT, story OPEN, boot 2 of 2 unused.
 `reports/story04-card-verify2.md`.
 
+## 2026-11-19 — Diagnosis CLOSED (staging-buffer fix in tree); worker 16 verifies (coordinator)
+
+Worker 15 stalled once (policy: stopped it) but closed the diagnosis first. The second
+writer is named: the aligner's LAST GEMM writes a graph tensor (a2), and Synapse places
+that graph-tensor output BY ADDRESS into the recipe at compile time — onto the front of
+the bound `vit.align` region. Every launch then writes the GEMM's padded output extent
+into region columns 0..~407 before the copy runs. Witness: `verify3/a2bound.log` — with
+the GEMM output bound to a persistent buffer instead, a launch touches ONLY the copy's
+own 6 columns. Fix already drafted in the working tree (uncommitted): `vit.abuf`
+persistent staging buffer (ABUF_COLS = MAXLL + 1024 headroom for the padded stores),
+GEMM writes it, copy into align kept.
+
+Worker 16 (ctx_2a12aa6ad071, kept open) round 4: CPU guards -> one-card acceptance probe
+(two stacked launches, launch-1 rows survive; verify4) -> ONE purge boot -> checklist
+steps 2-12 -> paperwork or stop-with-evidence. Cards free; boot budget 1.
+
 ## 2026-11-19 — Worker 14 stopped; round 3 continues with worker 15 (coordinator)
 
 Worker 14 stalled a 6th time (mid probe-iteration, after tail/tailcopy/whose_data
