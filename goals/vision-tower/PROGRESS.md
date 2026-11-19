@@ -15,6 +15,17 @@ trampled rows, which is why story 02 and step 2 pass. Next lead: `vit_gelu`'s
 not nl); the witness needs no server. Fix KEPT, story OPEN, boot 2 of 2 unused.
 `reports/story04-card-verify2.md`.
 
+## 2026-11-19 — Worker 14 stopped; round 3 continues with worker 15 (coordinator)
+
+Worker 14 stalled a 6th time (mid probe-iteration, after tail/tailcopy/whose_data
+bisection). Stopped per policy. Round 3 continues with worker 15 (ctx_f31464a52a32, kept
+open), spec self-contained from verify2 report + verify3 probes: rerun a2bound/where
+probes, name the writer (leading theory: the copy node's presence changes Synapse's
+memory plan so the aligner GEMM's padded-extent graph output aliases align's first ~400
+columns), smallest fix consistent with how other ds41 graphs place persistent regions,
+ONE purge boot, steps 2-12, close or stop-with-evidence. Turn-discipline rules
+repeated in the spec (<=110 s commands, nohup+pidfile, never end turn mid-boot).
+
 ## 2026-11-19 — Worker stall policy: regroup on the next stall (user instruction)
 
 User rule, effective now: if a worker stalls (ends a turn without worker_done) again, do
