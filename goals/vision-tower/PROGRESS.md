@@ -2,6 +2,17 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-19 — Story 11 committed; story 07 fix round dispatched (coordinator)
+
+Story 11 PASS on cards, committed 63305cf: `resin:vision_images_total` /
+`resin:vision_seconds_total` (runner -> core snapshot -> PyO3 -> HTTP encoder), docs and a
+CPU guard included. Story 07 NEEDS-CHANGE: every repeat reruns the tower (~0.219 s), and
+an identical prompt never scores a prefix hit — coordinator's lead: ds41 gates radix
+reuse at `most > radix_min` (ds41/mod.rs:522, 20480), so a ~500-token prompt can never
+hit; likely by design, not a bug. Worker 18 (ctx_00d97243907e) fact-checks that from
+code FIRST, then implements a digest-keyed align-rows LRU in the runner with a
+cache-hits counter, verifies on one purge boot (4 checks), or stops with evidence.
+
 
 ## 2026-11-19 — Story 11 PASS on cards; story 07 re-measured NEEDS-CHANGE (worker, task_7d742d9c8af8)
 
