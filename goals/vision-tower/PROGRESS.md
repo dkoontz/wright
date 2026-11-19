@@ -2,6 +2,16 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-19 — Story 13 preflight attempt 2 (worker 22); worker 20 stalled clean (coordinator)
+
+Worker 20 stalled mid-read with the tree clean (policy: stopped, fresh worker). Worker 22
+(ctx_c5b8d01057e7), short ordered spec: provable ctx-size bound from geometry (do not
+invent a rope cap), early validate_gaudi_options combos, spec-draft-n-max range early,
+and a build-time assertion that both programs' step-table binds come from the shared
+_embed_names (the vit.vmeta class, 540e88b follow-through), with
+tests/test_startup_preflight.py. Predecessor lead still open: whether rope tables cap
+context in code; if not provable, validate against graph shape caps / page math only.
+
 ## 2026-11-19 — Story 07 closed; card-free round running; card work queued (coordinator)
 
 Story 07 PASS on cards (round 3, b8c4813), committed b6ce5ec: digest-keyed align cache,
