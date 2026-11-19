@@ -3,6 +3,20 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-19 — Story 04 debug 3: param fix proven; second trampler found (worker 14, in progress)
+
+Mid-run status (dispatch ctx_50a8db90d43e): the `geom_vit_copy` node-param fix is proven
+correct on-device by kernel telemetry (base and nl arrive right). It exposed a SECOND
+writer: with a sentinel-filled align region, one 6x9 launch still overwrites columns
+0..406; columns 407+ and nearby guards are untouched. Diagnosis: a graph tensor's
+workspace ALIASES the persistent align region's first ~8 MB — the same padded-maxSizes
+class, likely an aligner GEMM sized for a far larger token count. The server run is the
+only faithful witness, so boot 1 of 2 (purge + full compile) started 05:44:33 UTC. If
+step 3 still shows the last-image signature, the worker reports with the sentinel
+witness rather than burning boot 2. CPU checks green (pytest 14, ruff, ty, clippy; no
+Rust touched). The purge script ran for real: cache + ~/.cache/resin/gaudi renamed with
+a manifest.
+
 ## 2026-11-19 — Story 04 card verification FAILS; suspect stale recipe replay (worker 14 + coordinator)
 
 Worker 14 (ctx_e0963238b0df) verified on cards: step 1 rebuild proof PASS (maturin
