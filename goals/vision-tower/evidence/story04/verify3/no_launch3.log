@@ -1,0 +1,8 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+fresh malloc (no memset): 0 nonzero columns first=[] last=[]
+after memset: 0 nonzero columns first=[] last=[]
+Traceback (most recent call last):
+  File "/home/dkoontz/story04/no_launch_control.py", line 59, in <module>
+    prog.bind_all({k: (align if k == "vit.align" else (vbase if k == "vit.vbase" else w[k]))
+                                                                                      ~^^^
+KeyError: 'vit.patches'

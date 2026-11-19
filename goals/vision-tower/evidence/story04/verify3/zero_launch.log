@@ -1,0 +1,9 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+zero-input launch: 1024 nonzero columns first=[0, 1, 2, 3, 4, 5, 6, 7] last=[1020, 1021, 1022, 1023]
+col0 rows0..3 : [0.02346, 0.02346, 0.02346, 0.02346]
+col6 rows0..3 : [0.02208, 0.02208, 0.02208, 0.02208]
+col7 rows0..3 : [-0.01894, -0.01894, -0.01894, -0.01894]
+col12 rows0..3: [-0.00846, -0.00846, -0.00846, -0.00846]
+is col6 == col0?  False
+is col12 == col0? False
+is col12 == col6? False

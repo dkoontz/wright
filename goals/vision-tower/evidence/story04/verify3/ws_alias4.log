@@ -1,0 +1,7 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+align=0x10016001780c8000 guard=0x10016001794c8080 ws_size=123136
+sentinel KEPT in 617 columns first=[407, 408, 409, 410, 411, 412] last=[1020, 1021, 1022, 1023]
+col0 r0 -0.2518 col6 r0 0.0532 col406 r0 0.0009
+guard words disturbed (stride 64): 0, first=[] last=[]
+align last column nonzero row0: 1234.5
+align allocated AFTER a compile: sentinel KEPT in 617 columns first=[407, 408, 409, 410, 411, 412] last=[1020, 1021, 1022, 1023]

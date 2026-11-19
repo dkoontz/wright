@@ -1,0 +1,5 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+lost=6 [6, 7, 8, 9, 10, 11]
+a2buf row0 cols0..2: [0.16568, -0.3979, -0.56637]
+align col6 rows0..2: [0.16568, -0.3979, -0.56637]
+workspace: 256

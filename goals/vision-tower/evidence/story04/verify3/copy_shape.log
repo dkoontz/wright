@@ -1,0 +1,7 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+vbase shape (1,) base 0: 1 columns match the source, first=[0] last=[0]
+vbase shape (1,) base 5: 1 columns match the source, first=[5] last=[5]
+vbase shape (1,) base 64: 1 columns match the source, first=[64] last=[64]
+vbase shape (128,) base 0: 1 columns match the source, first=[0] last=[0]
+vbase shape (128,) base 5: 1 columns match the source, first=[5] last=[5]
+vbase shape (128,) base 64: 1 columns match the source, first=[64] last=[64]

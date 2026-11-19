@@ -1,0 +1,8 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+n=54 nl=6; a correct launch writes 6 columns at [base, base+6)
+tower (intermediate src) base 0: 406 nonzero columns, first=[0, 1, 2, 3] last=[403, 404, 405, 406]
+tower (intermediate src) base 6: 406 nonzero columns, first=[0, 1, 2, 3] last=[403, 404, 405, 406]
+tower (intermediate src) base 64: 406 nonzero columns, first=[0, 1, 2, 3] last=[403, 404, 405, 406]
+clone (bound-input src) base 0: 6 columns at 3.5, first=[0, 1, 2, 3] last=[2, 3, 4, 5]
+clone (bound-input src) base 6: 6 columns at 3.5, first=[6, 7, 8, 9] last=[8, 9, 10, 11]
+clone (bound-input src) base 64: 6 columns at 3.5, first=[64, 65, 66, 67] last=[66, 67, 68, 69]

@@ -1,0 +1,5 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+6x9: n=54 nl=6; expect exactly 6 nonzero columns at [base, base+6)
+base 0: 406 nonzero columns first=[0, 1, 2, 3, 4, 5, 6, 7] last=[403, 404, 405, 406] FAIL
+base 6: 406 nonzero columns first=[0, 1, 2, 3, 4, 5, 6, 7] last=[403, 404, 405, 406] FAIL
+base 64: 406 nonzero columns first=[0, 1, 2, 3, 4, 5, 6, 7] last=[403, 404, 405, 406] FAIL

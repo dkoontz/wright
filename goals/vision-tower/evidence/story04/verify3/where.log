@@ -1,0 +1,14 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+lost=407 first=[0, 1, 2, 3] last=[403, 404, 405, 406]
+trampled span: 0..8335359 bytes  (8.34 MB)
+align = 0x10016001ebbe8380 .. 0x10016001ecfe8380
+allocations in ascending order near align: ['0x10016001780c8000:2408448']
+  0x10016001e57dd180 size 20480  gap -104903168
+  0x10016001e57e2200 size 104857600  gap -104882560
+  0x10016001ebbe2280 size 20480  gap -24832
+  0x10016001ebbe7300 size 4096  gap -4224
+  0x10016001ebbe8380 size 20971520  (align + 0 = column 0)
+  0x10016001ecfe8400 size 0  gap 20971648
+  0x10016001ee494480 size 0  gap 42647808
+  0x10016001ee6d4500 size 0  gap 45007232
+  0x10016001ee914580 size 0  gap 47366656

@@ -1,0 +1,10 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+expected a2 row values (first 3): [0.28165, 0.10463, -0.17804]
+lost=6 cols [6, 7, 8, 9, 10, 11]
+col  6: rows0..2=[0.28165, 0.10463, -0.17804] == a2's row values? True
+col  7: rows0..2=[0.28165, 0.10463, -0.17804] == a2's row values? True
+col  8: rows0..2=[0.28165, 0.10463, -0.17804] == a2's row values? True
+col  9: rows0..2=[0.28165, 0.10463, -0.17804] == a2's row values? True
+col 10: rows0..2=[0.28165, 0.10463, -0.17804] == a2's row values? True
+col 11: rows0..2=[0.28165, 0.10463, -0.17804] == a2's row values? True
+workspace bytes: 123136 6 columns = 122880

@@ -1,0 +1,6 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+stage A: two stacked launches of the 6x9 tower (nl=6)
+  A: columns 0..5 after launch 2: 6 trampled [0, 1, 2, 3, 4, 5]; sentinel kept in 617 cols first=[407, 408, 409, 410, 411, 412]
+  launched col0 vs col0 of: launch1 / align[0] / align[6] = False
+  B3 gemm(64 cols)->copy(nl=6): sentinel kept in 1018 cols first=[6, 7, 8, 9, 10, 11]
+  B2 gelu(64 cols)->copy(nl=6): sentinel kept in 1018 cols first=[6, 7, 8, 9, 10, 11]

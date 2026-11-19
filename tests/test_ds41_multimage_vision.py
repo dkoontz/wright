@@ -205,6 +205,36 @@ def test_the_copy_writes_at_a_per_launch_region_row() -> None:
     )
 
 
+def test_the_final_aligner_gemm_writes_a_persistent_staging_buffer() -> None:
+    """The aligner's last GEMM must not write a graph tensor (story 04's second writer): Synapse
+    places a graph-tensor output by address at compile time, and that address lands on the front of
+    the bound ``vit.align`` region, so every launch rewrites the earlier images' rows there
+    (evidence/story04/verify3/a2bound.log). It writes the persistent ``vit.abuf`` instead, which
+    needs headroom columns because Synapse reports a padded maxSizes for a GEMM output and the
+    stores reach past the declared columns.
+    """
+    build = _source(VISION, "build_graph")
+    assert 'a2 = g.input("vit.abuf"' in build, (
+        "the final aligner GEMM writes a graph tensor again: it aliases the align region"
+    )
+    assert re.search(r'g\.node\("gemm", \[a1, weight\("al\.w2"[^\]]*\], \[a2\], GEMM_NT\)', build), (
+        "the final aligner GEMM no longer writes the staging buffer"
+    )
+    assert 'g.node("rg_vit_copy_f32", [a2' in build, "the copy into the align region is gone"
+    assert "vit.abuf" in _source(VISION, "VisionTower", "__init__"), (
+        "the staging buffer is not a model buffer that _op can bind"
+    )
+    assert "self.abuf = model._malloc(ABUF_BYTES)" in _source(VISION, "VisionTower", "__init__"), (
+        "the staging buffer lost its allocation"
+    )
+    assert _py_const("ABUF_COLS") == _py_const("MAXLL") + 1024, (
+        "the staging buffer lost the headroom for the GEMM's padded stores"
+    )
+    assert re.search(r"ABUF_BYTES = \w+ \* ABUF_COLS \* 4", VISION), (
+        "the staging buffer's byte count is no longer the LLM width times ABUF_COLS f32 rows"
+    )
+
+
 def test_forward_uploads_the_base_before_each_launch() -> None:
     """The per-launch value is an upload, so it must land before the launch it belongs to."""
     body = _source(VISION, "VisionTower", "forward")
