@@ -2,6 +2,20 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-19 — Story 07 implementation committed as WIP; card verify dispatched (coordinator)
+
+Worker 18 stalled after writing the whole story 07 fix (policy: stopped, replaced). Its
+implementation, committed as WIP 8eb80db after the coordinator re-ran the CPU checks
+(24 tests, ruff, ty clean): `DeepSeekV41Image.digest` exposed in media_payload.rs (SHA-256
+over grid+patches, domain resin.deepseek.image.v1); VisionTower keeps an 8-slot / 160 MiB
+per-rank align cache keyed by that digest (d2d stage from abuf; a hit is one d2d, no
+launch); counts moved into the tower so a hit adds no image/second; new metric
+vision_cache_hits plumbed core -> PyO3 -> HTTP. Worker 19 (ctx_7c7f5da9565e) verifies on
+cards: maturin rebuild (Rust changed), purge boot, V1-V8 (cold/hit alternation, the
+story-04 x 07 two-image interaction V6, a modified-pixel digest-collision guard V8, and
+the 25k-token radix_min observation V7). radix_min 20480 gate (ds41/mod.rs:522) stays the
+lead for why short prompts never prefix-hit; V7 just reports.
+
 ## 2026-11-19 — Story 11 committed; story 07 fix round dispatched (coordinator)
 
 Story 11 PASS on cards, committed 63305cf: `resin:vision_images_total` /
