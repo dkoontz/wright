@@ -2,6 +2,13 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-19 — Story 07 verify attempt 2: worker 20, short ordered spec (coordinator)
+
+Worker 19 stalled before touching typhon (policy: stopped; cards confirmed free by the
+coordinator). RPLAN: the long specs correlate with early stalls, so worker 20
+(ctx_bdd6dfabcb48) got a SHORT numbered checklist (purge, sync, maturin, boot, V1-V8,
+stop, paperwork). Same task, fewer words.
+
 ## 2026-11-19 — Story 07 implementation committed as WIP; card verify dispatched (coordinator)
 
 Worker 18 stalled after writing the whole story 07 fix (policy: stopped, replaced). Its
