@@ -2,6 +2,20 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-19 — Story 13 preflight implemented card-free, committed b16c22d (worker 22)
+
+Three rules, tests in tests/test_startup_preflight.py (13): (1) check_context_length —
+--context-length above the preset's pinned context is refused (no rope/graph cap exists
+in code; the preset's own value is the bound, nothing invented); (2) --spec-draft-n-max
+range checked early, now also against the checkpoint's dspark_block_size, with every
+combo validate_gaudi_options already rejected; (3) model.py _check_step_tables() runs
+before the weight upload, the one shared VIT/LAYER/HEAD_TABLES naming aborts a bind gap
+at build (the vit.vmeta class). All flag checks exit 2 before any card claim. Criterion
+4 [x]; criterion 5 (boot matrix) queued for the card window. Coordinator note: the
+stale-resin macOS failures (tests/test_deploy_models.py 12, CachePool import) are
+PRE-EXISTING (verified against the stash) — run the hardware-free suite from a built
+.venv or CI, per AGENTS.md.
+
 ## 2026-11-19 — Story 12 published (docs/vision-examples.md), committed 49c3af9 (worker 21)
 
 Three images in docs/images/ (sha256-verified), one full curl example, the story 04
