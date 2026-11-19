@@ -9,6 +9,11 @@
 - **DeepSeek-V4.1-Flash answers a question about several images in one request.** Each image of a
   request gets its own aligner rows, and the answers stay distinct in prompt order, across turns,
   and across a prefill chunk boundary (goals/vision-tower/04-several-images-in-one-request.md).
+- **Image work shows up in the metrics.** `/metrics` now carries
+  `resin:vision_images_total` and `resin:vision_seconds_total`, one series per rank. A
+  tower pass adds its image and its seconds; a text-only request leaves both counters
+  equal. A repeated image still pays the full tower pass, which those counters now show
+  (goals/vision-tower/11-image-work-in-metrics.md, 07-repeat-an-image-without-repeat-work.md).
 - `scripts/purge-typhon-deploy.sh` renames aside every cache a test deploy on the Gaudi host can
   replay, so a boot provably compiles everything instead of loading old recipes.
 

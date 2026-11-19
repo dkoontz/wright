@@ -151,6 +151,8 @@ snapshot = RunnerMetrics(
     spec_draft_tokens=120,
     spec_accepted_tokens=90,
     spec_verify_rows=40,
+    vision_images=3,
+    vision_seconds=0.42,
     dp_attention_sync_wait_seconds=None,  # Optional exponential histogram.
 )
 ```
@@ -170,6 +172,19 @@ collectives. Ordinary runners need neither method. `forward`,
 | Engine step time by phase        | `resin:scheduler_busy_seconds_total{phase="prefill\|decode"}`                                            |
 | Target decode share              | `resin:scheduler_decode_share_target`                                                                    |
 | Blocking host DP coordination    | `resin:dp_attention_sync_wait_seconds`                                                                   |
+| Images through the vision tower  | `resin:vision_images_total`                                                                              |
+| Vision-tower launch time         | `resin:vision_seconds_total`                                                                             |
+
+A vision runner adds the image work that the engine's token counters cannot
+see: `vision_images_total` counts each image the rank pushed through the tower,
+and `vision_seconds_total` sums the seconds each tower pass took (launch plus
+the staging copies). Both stay flat for a text-only request. A repeat request
+advances them whenever its plan still carries the image, even when the prefix
+cache holds the image's span, so the counters also show whether the tower's
+work was reused. Under tensor parallelism every rank runs the same tower, so,
+like the speculation counters, each rank's series carries the same value. CPU media preparation is not in either number; the
+preparation cache's hits and misses come from `_media_preparation_cache_info`,
+not `/metrics`.
 
 Phase durations are exclusive within an observed execution. Detailed draft and
 verification time is subtracted from its enclosing decode interval. `idle`

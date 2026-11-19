@@ -13,6 +13,12 @@ pub struct RunnerMetricsSnapshot {
     pub spec_draft_tokens: u64,
     pub spec_accepted_tokens: u64,
     pub spec_verify_rows: u64,
+    /// Images this rank ran through a vision tower (cumulative).
+    #[serde(default)]
+    pub vision_images: u64,
+    /// Seconds this rank spent in vision-tower launches (cumulative).
+    #[serde(default)]
+    pub vision_seconds: f64,
     pub dp_attention_sync_wait_seconds: Option<Histogram>,
 }
 

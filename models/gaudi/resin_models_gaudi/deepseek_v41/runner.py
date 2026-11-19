@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 from resin import ForwardOutput, RunnerConfig, RunnerMetrics
@@ -229,7 +230,10 @@ class DeepSeekV41GaudiRunner:
         )
         self.enqueue = self.executor.enqueue
         self.release = self.executor.release
-        self.metrics_snapshot = self.executor.metrics_snapshot  # the Engine's metrics, no Python
+        # the executor's own counters, read with no Python beyond this wrapper (story 11 adds the
+        # vision counters, which only the Python step program can see)
+        self._executor_metrics = self.executor.metrics_snapshot
+        self._vision_images, self._vision_seconds = 0, 0.0
         self._speculation = _NativeStats(self.executor, self._speculation)
         if self.native_ranks is not None:
             self.executor.attach_ranks(self.native_ranks)
@@ -279,11 +283,19 @@ class DeepSeekV41GaudiRunner:
         """Speculation counters always run, so there is nothing to switch on."""
 
     def metrics_snapshot(self) -> RunnerMetrics:
+        """This rank's cumulative observations: the executor's speculation counters, plus the vision
+        work that ``_forward_vision`` counts here (story 11). Every tensor-parallel rank runs the
+        same tower, so every rank reports the same image count and seconds."""
         self._sync_speculation()
+        native = self._executor_metrics()
         return RunnerMetrics(
+            forward_execution_seconds=native.forward_execution_seconds,
             spec_draft_tokens=self._speculation.drafts,
             spec_accepted_tokens=self._speculation.accepted,
             spec_verify_rows=self._speculation.blocks,
+            vision_images=self._vision_images,
+            vision_seconds=self._vision_seconds,
+            dp_attention_sync_wait_seconds=native.dp_attention_sync_wait_seconds,
         )
 
     def bind_resources(self, resources) -> None:
@@ -300,7 +312,10 @@ class DeepSeekV41GaudiRunner:
         # hands the plan to the native executor (which refuses media it was not told about).
         if any(image is not None for image in plan.media):
             # one launch per image, each writing its own region rows (story 04 keeps them distinct)
+            started = time.perf_counter()
             meta = self.model.vision.run(plan.media)
+            self._vision_images += len(meta)
+            self._vision_seconds += time.perf_counter() - started
             self.executor.set_media(meta, self.model.vision.snapshot(meta))
         else:
             self.executor.set_media([])

@@ -1,0 +1,254 @@
+# HELP resin:cache_group_blocks Physical block inventory; cached, evictable and pinned overlap occupied.
+# TYPE resin:cache_group_blocks gauge
+resin:cache_group_blocks{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="swa",group="0",state="occupied"} 0.0
+resin:cache_group_blocks{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="swa",group="0",state="cached"} 0.0
+resin:cache_group_blocks{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="swa",group="0",state="evictable"} 0.0
+resin:cache_group_blocks{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="swa",group="0",state="pinned"} 0.0
+resin:cache_group_blocks{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="swa",group="0",state="free"} 0.0
+resin:cache_group_blocks{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="kv",group="1",state="occupied"} 0.0
+resin:cache_group_blocks{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="kv",group="1",state="cached"} 0.0
+resin:cache_group_blocks{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="kv",group="1",state="evictable"} 0.0
+resin:cache_group_blocks{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="kv",group="1",state="pinned"} 0.0
+resin:cache_group_blocks{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="kv",group="1",state="free"} 0.0
+# HELP resin:cache_group_slabs Slabs assigned to a cache group in the shared pool.
+# TYPE resin:cache_group_slabs gauge
+resin:cache_group_slabs{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="swa",group="0"} 0.0
+resin:cache_group_slabs{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="kv",group="1"} 0.0
+# HELP resin:cache_group_tokens Block-rounded history token capacity; recurrent checkpoints use blocks instead.
+# TYPE resin:cache_group_tokens gauge
+resin:cache_group_tokens{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="swa",group="0",state="occupied"} 0.0
+resin:cache_group_tokens{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="swa",group="0",state="evictable"} 0.0
+resin:cache_group_tokens{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="kv",group="1",state="occupied"} 0.0
+resin:cache_group_tokens{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",pool="kv",group="1",state="evictable"} 0.0
+# HELP resin:cache_slabs Physical slabs in the shared pool; held is this model's part of a pool that models of other processes share; evictable is a subset of occupied.
+# TYPE resin:cache_slabs gauge
+resin:cache_slabs{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",state="capacity"} 8598.0
+resin:cache_slabs{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",state="held"} 8598.0
+resin:cache_slabs{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",state="free"} 8598.0
+resin:cache_slabs{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",state="occupied"} 0.0
+resin:cache_slabs{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",state="evictable"} 0.0
+# HELP resin:cached_tokens_total Cached input tokens in completed requests.
+# TYPE resin:cached_tokens_total counter
+resin:cached_tokens_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",cache_source="device"} 0.0
+# HELP resin:decode_continuations_total Decisions whether a decode step's successor continues on device feedback, by outcome.
+# TYPE resin:decode_continuations_total counter
+resin:decode_continuations_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",outcome="retained"} 42.0
+resin:decode_continuations_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",outcome="extended"} 5.0
+resin:decode_continuations_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",outcome="publish"} 0.0
+resin:decode_continuations_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",outcome="queue"} 0.0
+resin:decode_continuations_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",outcome="row"} 9.0
+resin:decode_continuations_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",outcome="block"} 0.0
+# HELP resin:dp_attention_sync_wait_seconds Blocking host coordination time, including collective latency; can overlap GPU execution.
+# TYPE resin:dp_attention_sync_wait_seconds histogram
+resin:dp_attention_sync_wait_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+resin:dp_attention_sync_wait_seconds_count{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 0.0
+resin:dp_attention_sync_wait_seconds_count{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 0.0
+resin:dp_attention_sync_wait_seconds_count{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 0.0
+resin:dp_attention_sync_wait_seconds_count{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 0.0
+resin:dp_attention_sync_wait_seconds_count{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 0.0
+resin:dp_attention_sync_wait_seconds_count{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 0.0
+resin:dp_attention_sync_wait_seconds_count{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 0.0
+resin:dp_attention_sync_wait_seconds_count{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 0
+resin:dp_attention_sync_wait_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 0
+# HELP resin:e2e_request_latency_seconds Native submission to successful completion; excludes HTTP rendering.
+# TYPE resin:e2e_request_latency_seconds histogram
+resin:e2e_request_latency_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 6.136377269
+resin:e2e_request_latency_seconds_count{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+resin:e2e_request_latency_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+# HELP resin:generation_tokens_histogram Output length of completed requests.
+# TYPE resin:generation_tokens_histogram histogram
+resin:generation_tokens_histogram_sum{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 198.0
+resin:generation_tokens_histogram_count{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+resin:generation_tokens_histogram_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+# HELP resin:generation_tokens_total Output tokens in completed requests.
+# TYPE resin:generation_tokens_total counter
+resin:generation_tokens_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 198.0
+# HELP resin:http_num_queue_reqs Requests waiting in the frontend admission queue..
+# TYPE resin:http_num_queue_reqs gauge
+resin:http_num_queue_reqs{model_name="ds41-vision",engine_type="resin"} 0.0
+# HELP resin:http_queue_time_seconds HTTP admission queue time before recipe rendering starts..
+# TYPE resin:http_queue_time_seconds histogram
+resin:http_queue_time_seconds_sum{model_name="ds41-vision",engine_type="resin"} 0.004208173
+resin:http_queue_time_seconds_count{model_name="ds41-vision",engine_type="resin"} 6
+resin:http_queue_time_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin"} 6
+# HELP resin:http_request_latency_seconds HTTP queue admission to successful completion, including rendering..
+# TYPE resin:http_request_latency_seconds histogram
+resin:http_request_latency_seconds_sum{model_name="ds41-vision",engine_type="resin"} 7.718185818
+resin:http_request_latency_seconds_count{model_name="ds41-vision",engine_type="resin"} 6
+resin:http_request_latency_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin"} 6
+# HELP resin:http_time_to_first_token_seconds HTTP queue admission to first committed output token, before stream buffering..
+# TYPE resin:http_time_to_first_token_seconds histogram
+resin:http_time_to_first_token_seconds_sum{model_name="ds41-vision",engine_type="resin"} 7.157534751
+resin:http_time_to_first_token_seconds_count{model_name="ds41-vision",engine_type="resin"} 6
+resin:http_time_to_first_token_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin"} 6
+# HELP resin:inter_token_latency_seconds Inter-commit interval per output token, weighted by tokens.
+# TYPE resin:inter_token_latency_seconds histogram
+resin:inter_token_latency_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.8069688160000001
+resin:inter_token_latency_seconds_count{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 191
+resin:inter_token_latency_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 191
+# HELP resin:num_aborted_requests_total Cancelled requests.
+# TYPE resin:num_aborted_requests_total counter
+resin:num_aborted_requests_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+# HELP resin:num_accepted_requests_total Requests accepted by the native engine.
+# TYPE resin:num_accepted_requests_total counter
+resin:num_accepted_requests_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7.0
+# HELP resin:num_queue_reqs Requests waiting for native scheduler admission.
+# TYPE resin:num_queue_reqs gauge
+resin:num_queue_reqs{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+# HELP resin:num_requests_total Successfully completed requests.
+# TYPE resin:num_requests_total counter
+resin:num_requests_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7.0
+# HELP resin:num_retracted_requests_total Requests retracted for cache pressure.
+# TYPE resin:num_retracted_requests_total counter
+resin:num_retracted_requests_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+# HELP resin:num_running_reqs Admitted nonterminal requests, including in-flight work.
+# TYPE resin:num_running_reqs gauge
+resin:num_running_reqs{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+# HELP resin:prefix_cache_entries Entries in the prefix LRU.
+# TYPE resin:prefix_cache_entries gauge
+resin:prefix_cache_entries{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+# HELP resin:prefix_cache_evictions_total LRU entries evicted, including explicit clearing.
+# TYPE resin:prefix_cache_evictions_total counter
+resin:prefix_cache_evictions_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+# HELP resin:prefix_cache_hits_total Prefix lookup hits.
+# TYPE resin:prefix_cache_hits_total counter
+resin:prefix_cache_hits_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+# HELP resin:prefix_cache_misses_total Prefix lookup misses.
+# TYPE resin:prefix_cache_misses_total counter
+resin:prefix_cache_misses_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7.0
+# HELP resin:prefix_cache_reclaimed_blocks_total Blocks actually freed during LRU eviction.
+# TYPE resin:prefix_cache_reclaimed_blocks_total counter
+resin:prefix_cache_reclaimed_blocks_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+# HELP resin:prefix_cache_reclaimed_slabs_total Slabs actually freed during LRU eviction.
+# TYPE resin:prefix_cache_reclaimed_slabs_total counter
+resin:prefix_cache_reclaimed_slabs_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+# HELP resin:prompt_tokens_histogram Input length of completed requests.
+# TYPE resin:prompt_tokens_histogram histogram
+resin:prompt_tokens_histogram_sum{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 2572.0
+resin:prompt_tokens_histogram_count{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+resin:prompt_tokens_histogram_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+# HELP resin:prompt_tokens_total Input tokens in completed requests.
+# TYPE resin:prompt_tokens_total counter
+resin:prompt_tokens_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 2572.0
+# HELP resin:queue_time_seconds Submission to initial scheduler admission.
+# TYPE resin:queue_time_seconds histogram
+resin:queue_time_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.002717316
+resin:queue_time_seconds_count{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+resin:queue_time_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+# HELP resin:realtime_tokens_total Live committed tokens; prefill compute includes replay after retraction.
+# TYPE resin:realtime_tokens_total counter
+resin:realtime_tokens_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",mode="prefill_compute"} 2572.0
+resin:realtime_tokens_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",mode="prefill_cache"} 0.0
+resin:realtime_tokens_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",mode="decode"} 198.0
+# HELP resin:request_time_per_output_token_seconds Mean inter-token latency per completed request with at least two tokens.
+# TYPE resin:request_time_per_output_token_seconds histogram
+resin:request_time_per_output_token_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.031197640844062754
+resin:request_time_per_output_token_seconds_count{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+resin:request_time_per_output_token_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+# HELP resin:scheduler_busy_seconds_total Launch-to-return time of collected steps; overlapped steps start at the previous return.
+# TYPE resin:scheduler_busy_seconds_total counter
+resin:scheduler_busy_seconds_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",phase="prefill"} 5.3262908950000009
+resin:scheduler_busy_seconds_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0",phase="decode"} 0.8521242890000002
+# HELP resin:scheduler_decode_share_target Target share of contended execution time for decode launches.
+# TYPE resin:scheduler_decode_share_target gauge
+resin:scheduler_decode_share_target{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.5
+# HELP resin:scheduler_idle_seconds_total Wall time with no native engine work; distinct from GPU idle participation.
+# TYPE resin:scheduler_idle_seconds_total counter
+resin:scheduler_idle_seconds_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 86.845662936
+# HELP resin:spec_accept_length Cumulative committed speculative length including one target token per row, before stop clipping.
+# TYPE resin:spec_accept_length gauge
+resin:spec_accept_length{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 3.5535714285714286
+resin:spec_accept_length{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 3.5535714285714286
+resin:spec_accept_length{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 3.5535714285714286
+resin:spec_accept_length{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 3.5535714285714286
+resin:spec_accept_length{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 3.5535714285714286
+resin:spec_accept_length{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 3.5535714285714286
+resin:spec_accept_length{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 3.5535714285714286
+resin:spec_accept_length{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 3.5535714285714286
+# HELP resin:spec_accept_rate Cumulative accepted draft fraction; use raw counters for interval rates.
+# TYPE resin:spec_accept_rate gauge
+resin:spec_accept_rate{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.8511904761904762
+resin:spec_accept_rate{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 0.8511904761904762
+resin:spec_accept_rate{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 0.8511904761904762
+resin:spec_accept_rate{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 0.8511904761904762
+resin:spec_accept_rate{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 0.8511904761904762
+resin:spec_accept_rate{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 0.8511904761904762
+resin:spec_accept_rate{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 0.8511904761904762
+resin:spec_accept_rate{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 0.8511904761904762
+# HELP resin:spec_accepted_tokens_total Accepted draft tokens before request stop clipping.
+# TYPE resin:spec_accepted_tokens_total counter
+resin:spec_accepted_tokens_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 143.0
+resin:spec_accepted_tokens_total{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 143.0
+resin:spec_accepted_tokens_total{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 143.0
+resin:spec_accepted_tokens_total{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 143.0
+resin:spec_accepted_tokens_total{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 143.0
+resin:spec_accepted_tokens_total{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 143.0
+resin:spec_accepted_tokens_total{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 143.0
+resin:spec_accepted_tokens_total{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 143.0
+# HELP resin:spec_draft_tokens_total Draft tokens proposed before request stop clipping.
+# TYPE resin:spec_draft_tokens_total counter
+resin:spec_draft_tokens_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 168.0
+resin:spec_draft_tokens_total{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 168.0
+resin:spec_draft_tokens_total{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 168.0
+resin:spec_draft_tokens_total{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 168.0
+resin:spec_draft_tokens_total{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 168.0
+resin:spec_draft_tokens_total{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 168.0
+resin:spec_draft_tokens_total{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 168.0
+resin:spec_draft_tokens_total{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 168.0
+# HELP resin:spec_verify_rows_total Verified speculative request rows.
+# TYPE resin:spec_verify_rows_total counter
+resin:spec_verify_rows_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 56.0
+resin:spec_verify_rows_total{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 56.0
+resin:spec_verify_rows_total{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 56.0
+resin:spec_verify_rows_total{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 56.0
+resin:spec_verify_rows_total{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 56.0
+resin:spec_verify_rows_total{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 56.0
+resin:spec_verify_rows_total{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 56.0
+resin:spec_verify_rows_total{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 56.0
+# HELP resin:time_to_first_token_seconds Native submission to first committed output token.
+# TYPE resin:time_to_first_token_seconds histogram
+resin:time_to_first_token_seconds_sum{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 5.329408453
+resin:time_to_first_token_seconds_count{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+resin:time_to_first_token_seconds_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+# HELP resin:token_usage Fraction of shared physical slabs occupied, including evictable prefixes.
+# TYPE resin:token_usage gauge
+resin:token_usage{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+# HELP resin:uncached_prompt_tokens_histogram Uncached input length of completed requests.
+# TYPE resin:uncached_prompt_tokens_histogram histogram
+resin:uncached_prompt_tokens_histogram_sum{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 2572.0
+resin:uncached_prompt_tokens_histogram_count{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+resin:uncached_prompt_tokens_histogram_bucket{le="+Inf",model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 7
+# HELP resin:vision_images_total Images run through a vision tower by this rank.
+# TYPE resin:vision_images_total counter
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 5.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 5.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 5.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 5.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 5.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 5.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 5.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 5.0
+# HELP resin:vision_seconds_total Seconds this rank spent in vision-tower launches; a repeat that skips the tower adds none.
+# TYPE resin:vision_seconds_total counter
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 2.998626197921112
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 3.014910040074028
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 3.022521897102706
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 2.9985832321690397
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 3.0407696740003304
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 2.9921034990111368
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 3.00198954611551
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 3.0616029279772194

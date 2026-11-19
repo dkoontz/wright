@@ -1,0 +1,7 @@
+m_0_before.txt           images=0 seconds=0.0000 delta=0.0000 prefix_hits=0 prefix_misses=1
+m_1_after_img_q1.txt     images=1 seconds=2.1232 delta=2.1232 prefix_hits=0 prefix_misses=2
+m_2_after_txt.txt        images=1 seconds=2.1232 delta=0.0000 prefix_hits=0 prefix_misses=3
+m_3_after_img_q2.txt     images=2 seconds=2.3419 delta=0.2187 prefix_hits=0 prefix_misses=4
+m_4_after_img_q3.txt     images=3 seconds=2.5609 delta=0.2190 prefix_hits=0 prefix_misses=5
+m_5_after_img_q4.txt     images=4 seconds=2.7792 delta=0.2182 prefix_hits=0 prefix_misses=6
+m_6_after_img_q5.txt     images=5 seconds=2.9986 delta=0.2195 prefix_hits=0 prefix_misses=7

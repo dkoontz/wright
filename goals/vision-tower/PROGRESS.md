@@ -3,6 +3,20 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-19 — Story 11 PASS on cards; story 07 re-measured NEEDS-CHANGE (worker, task_7d742d9c8af8)
+
+`/metrics` gained `resin:vision_images_total` / `resin:vision_seconds_total`, emitted where
+the tower runs (`_forward_vision`, ds41 runner) and carried through the four Rust sites
+(core record, resin-py boundary, http encoder, runner). Purge boot 352 compiled / 0 cached,
+ready 22 min 06 s. Story 11 PASS: one image request +1 image / +2.12 s (incl. the one-time
+55x74 compile); a text request +0 exactly. Story 07 NEEDS-CHANGE: the tower reruns on every
+repeat — +1 image and ~+0.219 s for a same-image/different-question call AND for four
+back-to-back identical requests, where prefix hits stayed 0 and `cached_tokens` 0 (nothing
+was resident to reuse; `prefix_cache_entries` 0 throughout). The align-cache fix was NOT
+implemented, per the run plan; it sizes at ~0.22 s device time per repeat call. Open
+question for that fix round: why an identical prompt never registers a prefix-cache hit.
+CPU prep time is a recorded gap. Cards freed. `reports/story11-metrics-07.md`.
+
 ## 2026-11-19 — Story 04 PASS on cards (verify 5): the tower graph no longer binds the align region
 
 The second writer was Synapse's memory plan, not a kernel: a recipe plans its graph tensors into

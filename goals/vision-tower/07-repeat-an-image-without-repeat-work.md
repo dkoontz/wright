@@ -9,3 +9,23 @@ Requires: #2
 PARTIAL. The second call with the same image is 2.2x faster, but no metric
 proves the tower was skipped: the prefix cache only hit the differing text, and
 no vision-work counter exists (story 11). Re-measure after story 11 lands.
+
+## Result (re-measure with the vision counters, 2026-11-19): NEEDS-CHANGE
+
+The tower reruns on every repeat. Same image (page.png, sha256 verified),
+temperature 0, purge boot (`evidence/story07/`, `reports/story11-metrics-07.md`):
+
+- Same image, different question: `vision_images_total` +1,
+  `vision_seconds_total` +0.2187 s. The 2.2x speedup pass 1 saw was the
+  one-time 55x74 tower compile leaving the first call, not reuse.
+- Identical prompt repeated four times: +1 image and ~+0.219 s every call.
+  `prefix_cache_hits_total` stayed 0 and every usage record reported
+  `cached_tokens: 0`, so the repeat skipped neither the tower nor prefill;
+  `prefix_cache_entries` was 0 throughout, so nothing of the earlier call was
+  resident to reuse.
+
+The align-cache fix (key align rows by `media.digest()` in `_forward_vision`,
+or skip the tower when the span is fully resident) was NOT implemented, per
+the run plan. It sizes at ~0.22 s of device time per repeat call, ~25% of a
+repeat's wall time. Why an identical prompt never registers a prefix-cache hit
+at all is an open question for the same fix round.

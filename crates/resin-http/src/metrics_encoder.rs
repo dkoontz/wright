@@ -415,6 +415,18 @@ impl MetricsEncoder {
         ] {
             self.counter(name, help, value as f64, &[]);
         }
+        self.counter(
+            "vision_images_total",
+            "Images run through a vision tower by this rank.",
+            r.vision_images as f64,
+            &[],
+        );
+        self.counter(
+            "vision_seconds_total",
+            "Seconds this rank spent in vision-tower launches; a repeat that skips the tower adds none.",
+            r.vision_seconds,
+            &[],
+        );
         if drafts > 0 {
             self.gauge(
                 "spec_accept_rate",

@@ -113,6 +113,8 @@ impl RunnerMetrics {
             spec_draft_tokens: drafts,
             spec_accepted_tokens: accepted,
             spec_verify_rows: verify_rows,
+            vision_images: 0,
+            vision_seconds: 0.0,
             dp_attention_sync_wait_seconds: None,
         })
     }
@@ -123,12 +125,15 @@ impl RunnerMetrics {
     #[new]
     #[pyo3(signature = (*, forward_execution_seconds = None,
         spec_draft_tokens = 0, spec_accepted_tokens = 0, spec_verify_rows = 0,
+        vision_images = 0, vision_seconds = 0.0,
         dp_attention_sync_wait_seconds: "dict[str, Any] | None" = None))]
     fn new(
         forward_execution_seconds: Option<BTreeMap<String, f64>>,
         spec_draft_tokens: u64,
         spec_accepted_tokens: u64,
         spec_verify_rows: u64,
+        vision_images: u64,
+        vision_seconds: f64,
         dp_attention_sync_wait_seconds: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         Ok(Self(RunnerMetricsSnapshot {
@@ -136,6 +141,8 @@ impl RunnerMetrics {
             spec_draft_tokens,
             spec_accepted_tokens,
             spec_verify_rows,
+            vision_images,
+            vision_seconds,
             dp_attention_sync_wait_seconds: dp_attention_sync_wait_seconds
                 .map(histogram)
                 .transpose()?,
@@ -160,6 +167,16 @@ impl RunnerMetrics {
     #[getter]
     fn spec_verify_rows(&self) -> u64 {
         self.0.spec_verify_rows
+    }
+
+    #[getter]
+    fn vision_images(&self) -> u64 {
+        self.0.vision_images
+    }
+
+    #[getter]
+    fn vision_seconds(&self) -> f64 {
+        self.0.vision_seconds
     }
 
     #[getter]

@@ -1434,6 +1434,8 @@ class RunnerMetrics:
         spec_draft_tokens: int = 0,
         spec_accepted_tokens: int = 0,
         spec_verify_rows: int = 0,
+        vision_images: int = 0,
+        vision_seconds: float = 0.0,
         dp_attention_sync_wait_seconds: "dict[str, Any] | None" = None,
     ) -> RunnerMetrics: ...
     def as_dict(self, /) -> "dict[str, Any]":
@@ -1450,6 +1452,10 @@ class RunnerMetrics:
     def spec_draft_tokens(self, /) -> int: ...
     @property
     def spec_verify_rows(self, /) -> int: ...
+    @property
+    def vision_images(self, /) -> int: ...
+    @property
+    def vision_seconds(self, /) -> float: ...
 
 @final
 class SamplingParams:
