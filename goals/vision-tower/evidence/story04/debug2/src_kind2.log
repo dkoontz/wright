@@ -1,0 +1,21 @@
+habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+n=54 nl=6; a correct launch writes 6 columns at [base, base+6)
+tower (intermediate src) base 0: 406 nonzero columns, first=[0, 1, 2, 3] last=[403, 404, 405, 406]
+tower (intermediate src) base 6: 406 nonzero columns, first=[0, 1, 2, 3] last=[403, 404, 405, 406]
+tower (intermediate src) base 64: 406 nonzero columns, first=[0, 1, 2, 3] last=[403, 404, 405, 406]
+Traceback (most recent call last):
+  File "/home/dkoontz/story04/src_kind_probe.py", line 146, in <module>
+    prog3 = recipes.compile(g3)
+            ^^^^^^^^^^^^^^^^^^^
+  File "/home/dkoontz/inference/wright-vision/ds4.1/repo/models/gaudi/resin_models_gaudi/synapse/graph.py", line 429, in compile
+    handle = self.store.load_or_build_from(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dkoontz/inference/wright-vision/ds4.1/repo/resin/kernel_cache.py", line 255, in load_or_build_from
+    result = build()
+             ^^^^^^^
+  File "/home/dkoontz/inference/wright-vision/ds4.1/repo/models/gaudi/resin_models_gaudi/synapse/graph.py", line 419, in build
+    handle = device.check(
+             ^^^^^^^^^^^^^
+  File "/home/dkoontz/inference/wright-vision/ds4.1/repo/models/gaudi/resin_models_gaudi/synapse/runtime.py", line 177, in check
+    raise SynapseError(f"{what}: {self.lib.rg_last_error().decode()}")
+resin_models_gaudi.synapse.runtime.SynapseError: compile witness_gemm_copy: synGraphCompile failed: status=26 (Generic failure)

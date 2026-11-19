@@ -48,3 +48,13 @@ diagnosis: `reports/story04-card-verify.md`,
 `evidence/story04/`. Next: a device-side witness on a two-image step to
 separate "`vbase` never reaches the kernel" from "the merge reads the group
 table wrong".
+
+## Result (card debug round 2, 2026-11-19)
+
+The purge boot (352 recipes compiled, 0 from the cache) still fails step 3, so
+no cache residual is involved. The device witness names the defect:
+`rg_vit_copy_f32`'s index space is sized from its src's padded
+`maxSizes`, so one tower launch rewrites the whole aligner region and each
+image tramples the previous ones, whatever the base says. The merge, the
+group table, and the `vbase` channel are all proven correct in isolation.
+Fix proposal in `reports/story04-debug2-witness.md`.

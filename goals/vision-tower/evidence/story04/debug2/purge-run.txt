@@ -1,0 +1,11 @@
+manifest (mode=purge host=typhon):
+/home/dkoontz/inference/wright-vision/ds4.1/cache               72M  2026-11-18 19:43:04  deploy RESIN_GAUDI_CACHE (serve.sh): recipes + kernel libs
+  -> moved to /home/dkoontz/inference/wright-vision/ds4.1/cache.purged.20261119T043628Z
+/home/dkoontz/inference/wright-vision/ds4.1/logs               247M  2026-11-18 08:39:54  deploy Synapse logs (HABANA_LOGS, --synapse-log-dir)
+  -> moved to /home/dkoontz/inference/wright-vision/ds4.1/logs.purged.20261119T043628Z
+/home/dkoontz/inference/wright-vision/ds4.1/serve.pid             -  -  deploy pid file (absent)
+/home/dkoontz/.cache/resin/gaudi                                11M  2026-11-19 04:00:35  default cache root (build.py default_cache_root)
+  -> moved to /home/dkoontz/.cache/resin/gaudi.purged.20261119T043628Z
+/home/dkoontz/.cache/resin/ds41-recipes                         37M  2026-11-15 01:21:43  dev-tool recipe root (tools/ds41_dev.py)
+  -> moved to /home/dkoontz/.cache/resin/ds41-recipes.purged.20261119T043628Z
+/tmp: nothing persistent (per-process tempfile.TemporaryDirectory only)

@@ -1,0 +1,6 @@
+02-single-red code=200 time=1.46s wall=1.465s
+03-red-blue code=200 time=1.46s wall=1.461s
+04-blue-red code=200 time=1.43s wall=1.440s
+05-three code=200 time=5.41s wall=5.413s
+02-single-red code=200 time=1.47s wall=1.477s
+03-red-blue code=200 time=1.45s wall=1.454s
