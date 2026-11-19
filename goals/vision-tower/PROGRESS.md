@@ -2,6 +2,25 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-19 — Story 07 closed; card-free round running; card work queued (coordinator)
+
+Story 07 PASS on cards (round 3, b8c4813), committed b6ce5ec: digest-keyed align cache,
+8 images / 160 MiB per rank; repeats answer in 0.6 s with zero tower launches. Known
+metrics gap (recorded, unfixed): a byte-identical full-prompt repeat shows no
+vision_cache_hits increment — the KV prefix cache answers before the tower is consulted.
+Done so far: 01-07, 09, 11. All worker sessions closed per the user.
+
+Card-free round dispatched: worker 20 (ctx_9bd11d420e1a) implements story 13's fail-fast
+preflight (ctx-size validation, unsupported flag combos, bind-gap check at build time);
+worker 21 (ctx_157f2054995b) publishes docs/vision-examples.md with the three images and
+card-verified answers (story 12, user chose docs/ as the home).
+
+QUEUED CARD WORK (user: develop what we can, do card work later — needs an exclusive
+window, one session fits it): (1) story 13 boot matrix {drafts 0,5} x {text,image} + the
+preflight's live proof; (2) story 10 text-only speed vs the pre-vision baseline; (3)
+story 08 live check on a text-only preset boot. Server on typhon is DOWN since the story
+07 run; the user's other traffic resumes whenever they restart it.
+
 ## 2026-11-19 — Story 07 round 3 on cards: PASS, the align cache reuses correctly (worker, task_502d7372d2bb)
 
 Repo b8c4813, purge boot (ready 24 min 53 s, 352 compiled / 0 cached, no maturin
