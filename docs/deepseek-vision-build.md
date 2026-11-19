@@ -4,7 +4,8 @@ All vision-tower work (goals/vision-tower) runs against one build of
 DeepSeek-V4.1-Flash. This page records that build. `scripts/check_vision_pin.py`
 checks a checkpoint copy against it, and
 `tests/test_deepseek_vision_pin.py` keeps the engine's vision constants equal to
-the values here.
+the values here. [Image examples](vision-examples.md) publishes sample images
+with the answer each one gets on this build.
 
 ## The checkpoint
 

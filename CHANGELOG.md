@@ -19,6 +19,10 @@
   tower: `/metrics` shows `resin:vision_cache_hits_total` advance while `resin:vision_images_total`
   and `resin:vision_seconds_total` stay put. A repeat costs about 0.01 s of device time instead of
   0.22 s, and a repeated request answers in 0.6 s (goals/vision-tower/07-repeat-an-image-without-repeat-work.md).
+- **Published image examples.** `docs/vision-examples.md` publishes three example images with the
+  exact request for each and the answer the pinned DeepSeek-V4.1-Flash vision build gave, plus a
+  two-image request whose answer names both images. A developer can run them against a server and
+  compare (goals/vision-tower/12-published-image-examples.md).
 - `scripts/purge-typhon-deploy.sh` renames aside every cache a test deploy on the Gaudi host can
   replay, so a boot provably compiles everything instead of loading old recipes.
 
