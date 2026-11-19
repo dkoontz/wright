@@ -15,6 +15,15 @@ trampled rows, which is why story 02 and step 2 pass. Next lead: `vit_gelu`'s
 not nl); the witness needs no server. Fix KEPT, story OPEN, boot 2 of 2 unused.
 `reports/story04-card-verify2.md`.
 
+## 2026-11-19 — Worker stall policy: regroup on the next stall (user instruction)
+
+User rule, effective now: if a worker stalls (ends a turn without worker_done) again, do
+not re-steer it — regroup, replan, and continue with a NEW worker. Worker 14
+(ctx_73c1e5dab658) stalled 5 times total across the story 04 rounds; it is on its final
+resume. If it stalls again, stop it, and dispatch a fresh worker whose spec carries the
+state from `reports/story04-card-verify2.md`, the verify3 probe set
+(`evidence/story04/verify3/`), and this file's typhon-state notes.
+
 ## 2026-11-19 — Story 04 verify2: copy node innocent; second writer under probe (worker 14 + coordinator)
 
 Worker 14 (ctx_50a8db90d43e): the node-param fix is deployed and proven — `rg_vit_copy_f32`
