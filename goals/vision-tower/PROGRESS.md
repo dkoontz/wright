@@ -15,6 +15,24 @@ trampled rows, which is why story 02 and step 2 pass. Next lead: `vit_gelu`'s
 not nl); the witness needs no server. Fix KEPT, story OPEN, boot 2 of 2 unused.
 `reports/story04-card-verify2.md`.
 
+## 2026-11-19 — Round 5 design change: align leaves the tower graph entirely (coordinator)
+
+Worker 16 (ctx_2a12aa6ad071) round 4 failed the one-card acceptance probe and stopped per
+rule (0 boots used). Evidence kills round 3's diagnosis: with `vit.abuf` staging, the GEMM
+and copy behave (align[6]==abuf[0]) but columns 0..406 are STILL trampled — the writer is
+the unfold+a1gemm pair's compile-time placement (verify3/tailcopy2.log localizes it: the
+pair alone writes 31 columns beyond the copy's; neither node alone). Chasing Synapse's
+graph-tensor placement node-by-node has failed three rounds.
+
+Round 5 removes the hazard: the tower graph no longer binds vit.align at all. Graph ends
+at the a2 GEMM writing abuf (persistent); VisionTower.forward copies abuf's nl columns
+into align at column base with device.d2d after each launch. No graph tensor in the
+tower graph can alias a region the recipe never binds. abuf staging committed as
+6625fed. Worker 16 re-tasked (ctx_8e051f9a38b2): guards -> one-card two-stacked-launches
+probe -> ONE purge boot -> steps 2-12 -> close-out or stop-with-evidence. If THIS fails
+at the probe, we stop card whack-a-mole and take the report to the user for a design
+review (possibly upstream Synapse geometry behavior).
+
 ## 2026-11-19 — Diagnosis CLOSED (staging-buffer fix in tree); worker 16 verifies (coordinator)
 
 Worker 15 stalled once (policy: stopped it) but closed the diagnosis first. The second
