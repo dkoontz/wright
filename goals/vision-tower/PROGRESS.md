@@ -3,6 +3,18 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-19 — Story 04 verify 2: FAIL; second writer confirmed, boot 2 unused (worker 14)
+
+The server run of the purge boot (352 compiled, 0 from cache, ready 06:06 UTC) still
+fails step 3 with the exact round-1 answer; step 2 passes. The sentinel witness says
+why: within a launch the copy now writes exactly its rows at the right base, but
+another tower node writes columns 0..406 (6x9) / 0..889 (12x18) BEFORE it — so a
+second image's launch tramples the first's rows. Single images never read the
+trampled rows, which is why story 02 and step 2 pass. Next lead: `vit_gelu`'s
+`geom_elem` or the final aligner GEMM (the span scales with the grid's vit tokens,
+not nl); the witness needs no server. Fix KEPT, story OPEN, boot 2 of 2 unused.
+`reports/story04-card-verify2.md`.
+
 ## 2026-11-19 — Story 04 debug 3: param fix proven; second trampler found (worker 14, in progress)
 
 Mid-run status (dispatch ctx_50a8db90d43e): the `geom_vit_copy` node-param fix is proven

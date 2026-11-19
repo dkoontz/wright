@@ -58,3 +58,15 @@ no cache residual is involved. The device witness names the defect:
 image tramples the previous ones, whatever the base says. The merge, the
 group table, and the `vbase` channel are all proven correct in isolation.
 Fix proposal in `reports/story04-debug2-witness.md`.
+
+## Result (fix implemented + card verify 2, 2026-11-19)
+
+FAIL, still only step 2 passing. The `nl` node-param fix is implemented and
+proven working on device (the copy writes exactly its rows, at the requested
+base), and a purge boot compiled all 352 recipes from scratch. Step 3 still
+answers "blue, HELLO 99" twice. A second, separate defect explains it: a
+node of the tower graph BEFORE the copy writes hundreds of region columns of
+its own intermediates (0..406 for a 6x9 grid, 0..889 for 12x18), so a
+second image's launch tramples the first image's rows. Single images are
+unaffected, which is why step 2 passes. Evidence and the next lead:
+`reports/story04-card-verify2.md`, `evidence/story04/verify2/`.

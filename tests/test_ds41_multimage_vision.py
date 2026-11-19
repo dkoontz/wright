@@ -32,6 +32,7 @@ EXECUTOR = (ROOT / "crates/resin-py/src/gaudi_ds41.rs").read_text()
 RUST = (ROOT / "crates/resin-gaudi/src/ds41/mod.rs").read_text()
 COPY = (KERNELS / "vit_copy.c").read_text()
 MERGE = (KERNELS / "vit_merge.c").read_text()
+GLUE = (ROOT / "models/gaudi/resin_models_gaudi/synapse/native/glue.cpp").read_text()
 
 
 def _source(module: str, *path: str) -> str:
@@ -48,6 +49,20 @@ def _source(module: str, *path: str) -> str:
             return ""
         node = found[0]
     return module if not path else ast.get_source_segment(module, node) or ""
+
+
+def _func_body(text: str, name: str) -> str:
+    """The body of the C function ``name`` in ``text`` (brace-matched), empty when it is gone."""
+    match = re.search(rf"\b{name}\b\s*\([^)]*\)\s*\{{", text)
+    if not match:
+        return ""
+    depth = 0
+    for i in range(match.end() - 1, len(text)):
+        depth += text[i] == "{" 
+        depth -= text[i] == "}" 
+        if depth == 0:
+            return text[match.end() : i]
+    return ""
 
 
 def _module_constants(text: str, names: tuple[str, ...]) -> dict[str, int]:
@@ -161,14 +176,17 @@ def test_the_media_table_size_agrees_across_python_rust_and_the_kernel() -> None
 
 
 def test_the_copy_writes_at_a_per_launch_region_row() -> None:
-    """The tower's last node cannot burn ``base`` into a node param: a param is part of the graph
-    definition, so it is part of the recipe's cache key (synapse/graph.py ``Graph._record``), while
-    the program cache is keyed by grid shape alone. The value must reach the kernel as tensor data.
+    """The tower's last node takes two geometry values. The destination row is per LAUNCH, so it
+    must reach the kernel as tensor data (``vit.vbase``): a param is part of the graph definition,
+    so it is part of the recipe's cache key (synapse/graph.py ``Graph._record``), while the program
+    cache is keyed by grid shape alone. The ROW COUNT is per program, so it is a param: Synapse
+    reports a padded maxSizes for the GEMM-produced src, and an index space sized from it writes
+    the whole region (glue.cpp geom_vit_copy, reports/story04-debug2-witness.md).
     """
     build = _source(VISION, "build_graph")
     assert 'g.input("vit.vbase"' in build, "the copy lost its runtime offset tensor"
-    assert re.search(r'rg_vit_copy_f32", \[a2,\s*\n?\s*vbase\]', build), (
-        "the copy node no longer reads the offset tensor"
+    assert re.search(r'rg_vit_copy_f32", \[a2,\s*\n?\s*vbase\], \[align\],\s*struct\.pack\("i", nl\)\)', build), (
+        "the copy node no longer reads the offset tensor with the row count as a param"
     )
     assert "vit.vbase" in _source(VISION, "VisionTower", "__init__"), (
         "the offset tensor is not a model buffer that _op can bind"
@@ -178,6 +196,13 @@ def test_the_copy_writes_at_a_per_launch_region_row() -> None:
         "the kernel's column is not offset by the region row"
     )
     assert "col >= live" in COPY, "a row past the region would be written, not dropped"
+    copy_geom = _func_body(GLUE, "geom_vit_copy")
+    assert "nodeParams" in copy_geom, (
+        "geom_vit_copy sizes the index space from tensor geometry again: the padded-maxSizes bug"
+    )
+    assert "sz(p" not in copy_geom, (
+        "geom_vit_copy reads a tensor's maxSizes; a GEMM intermediate's is padded"
+    )
 
 
 def test_forward_uploads_the_base_before_each_launch() -> None:

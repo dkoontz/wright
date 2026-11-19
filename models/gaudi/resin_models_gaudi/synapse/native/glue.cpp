@@ -485,10 +485,16 @@ static bool geom_vit_unfold(const HabanaKernelParams* p, uint64_t is[5], uint32_
     is[0] = (sz(p, true, 0, 0) / 128) * sz(p, true, 0, 1);
     *rank = 1; return true;
 }
-// vit_copy: (5120 / 128) * n cells, rank 1 (same rule as vit_unfold); the kernel decodes
-// (block, column) = (u % 40, u / 40).
+// vit_copy: (5120 / 128) * nl cells, rank 1 (same rule as vit_unfold); the kernel decodes
+// (block, column) = (u % 40, u / 40). The row count comes from node param 0, NOT from input 0's
+// geometry: Synapse reports a PADDED maxSizes[1] for a GEMM-produced intermediate, and sizing the
+// space from it launches thousands of extra cells whose stores past dim 1 wrap (the story 04
+// device witness, reports/story04-debug2-witness.md). Params are compile-time, which the
+// per-(n_h, n_w) tower recipe is too.
 static bool geom_vit_copy(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
-    is[0] = (sz(p, false, 0, 0) / 128) * sz(p, false, 0, 1);
+    const int nl = p->nodeParams.nodeParams && p->nodeParams.nodeParamsSize >= 4
+                       ? *(const int*)p->nodeParams.nodeParams : 0;
+    is[0] = (5120 / 128) * (uint64_t)(nl > 0 ? nl : 0);
     *rank = 1; return true;
 }
 // vit_dump: like vit_copy but with the row count from the output (any multiple of 128)

@@ -187,9 +187,12 @@ def build_graph(device, n_h: int, n_w: int) -> Graph:
     a2 = g.tensor((LLM, nl), F32)
     g.node("gemm", [a1, weight("al.w2", (LLM, LLM)), weight("al.w2.b", (LLM,))], [a2], GEMM_NT)
     # the region column this image starts at (``VisionTower.forward`` uploads it before the launch):
-    # one request's images stack in the region, and the program is compiled per grid, not per request
+    # one request's images stack in the region, and the program is compiled per grid, not per request.
+    # nl travels as a node param: Synapse reports a PADDED maxSizes for the GEMM-produced ``a2``,
+    # so an index space sized from its geometry runs past the rows and rewrites the whole region
+    # (reports/story04-debug2-witness.md). The param is compile-time, which the per-grid recipe is.
     vbase = g.input("vit.vbase", (1,), I32)
-    g.node("rg_vit_copy_f32", [a2, vbase], [align])
+    g.node("rg_vit_copy_f32", [a2, vbase], [align], struct.pack("i", nl))
     return g
 
 
