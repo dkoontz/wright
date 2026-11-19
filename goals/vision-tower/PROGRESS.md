@@ -15,6 +15,24 @@ trampled rows, which is why story 02 and step 2 pass. Next lead: `vit_gelu`'s
 not nl); the witness needs no server. Fix KEPT, story OPEN, boot 2 of 2 unused.
 `reports/story04-card-verify2.md`.
 
+## 2026-11-19 — Story 04 verify2: copy node innocent; second writer under probe (worker 14 + coordinator)
+
+Worker 14 (ctx_50a8db90d43e): the node-param fix is deployed and proven — `rg_vit_copy_f32`
+now takes `nl`, `geom_vit_copy` sizes from nodeParams, telemetry shows it writes exactly
+its cells at the requested base. Step 3 still FAILs byte-identically, because a SECOND
+writer in the tower tramples region columns 0..406 (6x9) / 0..889 (12x18) on every
+launch — before the copy runs. Step 2 (single image) passes because the copy rewrites
+the same range at base 0 afterward. Suspects named in `reports/story04-card-verify2.md`:
+the aligner's final GEMM geometry, vit_gelu's geom, then vit_hsum/vit_smask64 from the
+audit. The repro is now a 2-minute one-card sentinel probe — no boot needed. WIP fix
+committed as b0a06a7. Boot budget 1 left.
+
+Final round dispatched (ctx_73c1e5dab658): probe-first loop, name the writer and its
+geom line, fix at the true writer (not by moving the region), then ONE purge boot for
+steps 2-12 and close or stop-with-evidence. Follow-up story candidates accumulating:
+padded-maxSizes geom audit (vit_hsum, vit_smask64), negative-pos0 fill arithmetic,
+>1024-row admission cap.
+
 ## 2026-11-19 — Story 04 debug 3: param fix proven; second trampler found (worker 14, in progress)
 
 Mid-run status (dispatch ctx_50a8db90d43e): the `geom_vit_copy` node-param fix is proven
