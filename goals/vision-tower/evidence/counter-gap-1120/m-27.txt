@@ -1,0 +1,36 @@
+# probe 1795203860978304099
+resin:prefix_cache_entries{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+resin:prefix_cache_evictions_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+resin:prefix_cache_hits_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.0
+resin:prefix_cache_misses_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 8.0
+resin:vision_cache_hits_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 5.0
+resin:vision_cache_hits_total{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 5.0
+resin:vision_cache_hits_total{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 5.0
+resin:vision_cache_hits_total{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 5.0
+resin:vision_cache_hits_total{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 5.0
+resin:vision_cache_hits_total{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 5.0
+resin:vision_cache_hits_total{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 5.0
+resin:vision_cache_hits_total{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 5.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 2.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 2.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 2.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 2.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 2.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 2.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 2.0
+resin:vision_images_total{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 2.0
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="0",attn_dp_rank="0"} 0.9001976191066206
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="1",attn_dp_rank="0"} 0.8885153901064768
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="2",attn_dp_rank="0"} 0.899384610936977
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="3",attn_dp_rank="0"} 0.8996256820391864
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="4",attn_dp_rank="0"} 0.89356817107182
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="5",attn_dp_rank="0"} 0.8977768539916724
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="6",attn_dp_rank="0"} 0.8902286379598081
+resin:vision_seconds_total{model_name="ds41-vision",engine_type="resin",rank="7",attn_dp_rank="0"} 0.9078618510393426
+# sum resin:prefix_cache_entries 0.000000 over 1 series
+# sum resin:prefix_cache_evictions_total 0.000000 over 1 series
+# sum resin:prefix_cache_hits_total 0.000000 over 1 series
+# sum resin:prefix_cache_misses_total 8.000000 over 1 series
+# sum resin:vision_cache_hits_total 40.000000 over 8 series
+# sum resin:vision_images_total 16.000000 over 8 series
+# sum resin:vision_seconds_total 7.177159 over 8 series

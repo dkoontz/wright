@@ -117,6 +117,14 @@ histograms must not be combined as observations of the same clock.
 | HTTP TTFT / successful latency            | `resin:http_time_to_first_token_seconds`, `resin:http_request_latency_seconds`                                 |
 | HTTP queue latency / depth                | `resin:http_queue_time_seconds`, `resin:http_num_queue_reqs`                                                   |
 
+The inference actor rebuilds and republishes the snapshot at most once a
+second, and the runner's counters arrive with that rebuild. A scrape taken just
+after a request finishes can therefore show values from before it. Wait about
+two seconds before you compare two scrapes around one request, and check that
+the two bodies actually differ. Story-07 work lost a day to a repeat that
+looked uncached because its "after" scrape landed inside that window
+(`goals/vision-tower/reports/counter-gap-1120.md`).
+
 Completed-request token totals exclude cancellations. Live counters retain
 committed work for requests later cancelled. `prefill_compute` includes replay
 after retraction; `prefill_cache` counts reused prompt tokens at successful

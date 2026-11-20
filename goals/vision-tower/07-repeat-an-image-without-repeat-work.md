@@ -75,3 +75,16 @@ One gap for a later round: a byte-identical repeat of an image request
 (V4b) can reuse the earlier answer without moving any counter, so the
 hit counter under-reads on that path. The story's goal holds; the
 counter is the loose end.
+
+## Result (counter gap re-measured, 2026-11-20): the gap does not exist
+
+`reports/counter-gap-1120.md` re-ran the check with fresh snapshots on the
+drafts-5 server. Five repeats of a cached image — three with new prompt text,
+two byte-identical to the original request — each added 1 hit per rank and 0
+images and 0 seconds. The counter is right on every path, so this story has no
+loose end. V4b's "moves no counter" came from a metrics fetch that predated its
+own request: `evidence/story07/fix3/m_after_v4b.txt` and `m_after_v6.txt` share
+one md5, and a `/metrics` fetch within about 2 s of a response can still return
+the values from before it. The explanation V4b named (the KV prefix cache
+resolved the prompt first) is also wrong: `prefix_cache_entries` was 0 in all 29
+snapshots, so that LRU stored nothing and resolved nothing.
