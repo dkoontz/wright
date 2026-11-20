@@ -32,6 +32,13 @@
   the value given (goals/vision-tower/13-vision-with-drafting-on.md).
 - `scripts/purge-typhon-deploy.sh` renames aside every cache a test deploy on the Gaudi host can
   replay, so a boot provably compiles everything instead of loading old recipes.
+- **A benchmark shows what prompt processing costs the streams that decode.**
+  `scripts/mixed_load_bench.py` attaches to a running server and measures three things: prefill at
+  one request, decode at four requests, and the decode rate of two long streams while one and then
+  two large prompts prefill. One sampler records the rate each interval for the whole mixed
+  section, so the windows during prompt processing are part of the result rather than a gap. The
+  report groups the samples into five second windows and gives the decode rate before, during and
+  after each prompt.
 
 ## 0.3.0 (2026-11-16)
 
