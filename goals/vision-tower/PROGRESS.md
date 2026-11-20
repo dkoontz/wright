@@ -2,6 +2,21 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-20 — Card session running (worker 24); worker 23 died on its own model (coordinator)
+
+User rule: dispatch workers with --model flourite/qwen3.8-flash-next — a model that stays
+up independent of typhon. Worker 23 ran on typhon/ds41-flash and died looping 500s the
+moment the coordinator stopped that server for the session. Worker 24 (ctx_8c7ddfccbc7a)
+carries the same S1-S7 checklist on the flourite model. Coordinator pre-staged: rsync
+done, recipe cache renamed. Production ~/inference/wright/ds4.1 is STOPPED; the
+coordinator restarts it via its serve.sh when the session ends.
+
+FINDING for the user (worker will capture transcripts): check_context_length (b16c22d)
+refuses --context-length above the preset's pinned 131,072, and BOTH serve.sh scripts
+pass -c 262144 — the preflight would break both deployments on the next sync. Session
+boots at WRIGHT_CTX=131072. Worker 23's story-10 bench script (scripts/
+mixed_load_bench.py + tests) committed as 13d7def.
+
 ## 2026-11-19 — Story 13 preflight implemented card-free, committed b16c22d (worker 22)
 
 Three rules, tests in tests/test_startup_preflight.py (13): (1) check_context_length —
