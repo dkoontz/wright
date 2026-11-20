@@ -1,0 +1,3 @@
+1087379 /mnt/inference/wright-vision/ds4.1/repo/.venv/bin/python /mnt/inference/wright-vision/ds4.1/repo/.venv/bin/wright -m /mnt/inference/models/DeepSeek-V4.1-Flash-1017 -c 262144 -np 8 -b 2048 --spec-draft-n-max 3 --host 0.0.0.0 --port 8083 -a ds41-vision --synapse-log-dir /mnt/inference/wright-vision/ds4.1/logs/synapse --drain-timeout 30
+-c
+262144

@@ -32,10 +32,10 @@
   the value given (goals/vision-tower/13-vision-with-drafting-on.md). A refusal is proved live on
   typhon: `-c 300000` and `--spec-draft-n-max 9` each exit 2 before the weight load
   (goals/vision-tower/evidence/card-session-1120/preflight/).
-- **Breaking for a serve script that raises `--ctx-size` past the preset:** the context check
-  now refuses it at once. The `ds4.1` serve scripts on typhon pass `-c 262144` by default and
-  exit 2 with the new check; set `WRIGHT_CTX=131072` (or serve a preset that pins the longer
-  context) until the presets gain a long-context variant.
+- **The DeepSeek-V4.1 preset now pins a 262,144-token context.** The start-up context check
+  compares `--context-length` to the preset's own value, and the `ds4.1` serve scripts on typhon
+  run `-c 262144`; the preset now matches, so those scripts keep working with the check in
+  place (`goals/vision-tower/reports/preset-262k.md`).
 - `scripts/purge-typhon-deploy.sh` renames aside every cache a test deploy on the Gaudi host can
   replay, so a boot provably compiles everything instead of loading old recipes.
 - **A benchmark shows what prompt processing costs the streams that decode.**
