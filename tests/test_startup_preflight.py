@@ -52,12 +52,12 @@ def test_a_context_above_the_preset_names_the_flag_and_both_values() -> None:
     context is the bound: a longer one is a different preset (`choose_preset` picks
     `glm5_3_flash-gaudi2-256k` for a long GLM context today)."""
     spec = get_model(DS41)
-    with pytest.raises(ValueError, match="--context-length is given 262,144") as raised:
-        check_context_length(spec, 262_144)
-    assert "131,072" in str(raised.value)  # the preset's value
+    with pytest.raises(ValueError, match="--context-length is given 300,000") as raised:
+        check_context_length(spec, 300_000)
+    assert "262,144" in str(raised.value)  # the preset's value
     assert "preset" in str(raised.value)  # and what to do instead
     with pytest.raises(ValueError, match="--context-length"):
-        validate_gaudi_options(spec, context_length=262_144, **options(spec))
+        validate_gaudi_options(spec, context_length=300_000, **options(spec))
 
 
 def test_a_context_below_the_preset_stays_the_preset_sliding_window() -> None:
@@ -181,12 +181,12 @@ def started(serving, checkpoint: Path, *extra: str):
 
 
 def test_the_server_refuses_a_context_above_the_preset_without_a_card(tmp_path) -> None:
-    """A `--ctx-size 262144` start-up of the 131072-token preset exits non-zero at the check,
+    """A `--ctx-size 300000` start-up of the 262144-token preset exits non-zero at the check,
     and its message names the flag and both values (the CLI passes `-c` as `--context-length`)."""
-    messages, _ = served(tmp_path, "--context-length", "262144")
+    messages, _ = served(tmp_path, "--context-length", "300000")
     assert messages, "the start-up reached its load"
     assert "--context-length" in messages[0]
-    assert "131,072" in messages[0] and "262,144" in messages[0]
+    assert "262,144" in messages[0] and "300,000" in messages[0]
 
 
 def test_the_server_refuses_a_flag_the_runner_rejects_without_a_card(tmp_path) -> None:

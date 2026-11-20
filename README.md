@@ -119,7 +119,7 @@ Wright supports inference on the models in [Supported models](#supported-models)
 | **Weights** | FP8 safetensors | `UD-Q4_K_XL` GGUF | FP8 safetensors | FP4 and FP8 safetensors | FP8 safetensors from `surogate` | FP8 safetensors |
 | **Cards** | 1, or 2, 4 or 8 with `--ranks` | 8 | 8, or 4 with `-tp4` | 8 | 1 | 4. The 8-card preset is not tested |
 | **Default maximum batch** | 64 sequences | 16 sequences | 64 sequences | 64 sequences | 32 sequences | 16 sequences |
-| **Default context** | 32,768 tokens | 65,536 tokens | 65,536 tokens, 32,768 with `-tp4`, 262,144 with `-256k` | 131,072 tokens | 32,768 tokens | 2,048 tokens (the maximum) |
+| **Default context** | 32,768 tokens | 65,536 tokens | 65,536 tokens, 32,768 with `-tp4`, 262,144 with `-256k` | 262,144 tokens | 32,768 tokens | 2,048 tokens (the maximum) |
 | **Speculative decoding** | MTP with 2 draft tokens, on by default. Or the DFlash 2 drafter with up to 7 draft tokens, or the DSpine drafter with up to 15 | DSpark with 3 draft tokens, off by default | MTP with up to 3 draft tokens, off by default. Or the DFlash 2 drafter with up to 7 draft tokens | DSpark from the checkpoint with up to 5 draft tokens on batches of up to 2 sequences, off by default | MTP, off by default. Needs the MTP weights from the official checkpoint | None |
 | **Chat recipe** | `qwen3_8` | `mistral_large4` | `glm5_3_flash` | `deepseek_v41` | `qwen3_5`. 0.8B and 2B start with thinking off | `qwen3_8` |
 
