@@ -1,0 +1,1 @@
+{"model": "ds41-vision", "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,<elided; sha256 {"page.png": "ecf673b956a0ff57b657841eb5a322459839356e9a486723cacfb3cc356c4a73"}"}]}], "max_tokens": 48, "temperature": 0}

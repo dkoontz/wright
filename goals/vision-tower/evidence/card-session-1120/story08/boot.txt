@@ -1,0 +1,2 @@
+08:48:59 INFO ready after 13 min 18 s: kernels 19 s, weights 12 min 54 s (24.3 GiB per card, 32 MiB/s), recipes 3 s (87 compiled, 0 from the cache), warm-up <1 s
+08:48:59 INFO qwen4_exp-gaudi2 on 8 cards is ready at http://127.0.0.1:8085

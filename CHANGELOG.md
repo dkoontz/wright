@@ -29,7 +29,13 @@
   combination the preset's runner rejects, a `--draft-tokens` beyond what the checkpoint's own
   DSpark block supports, and, in DeepSeek-V4.1's model, a step table a build forgets to bind —
   the class of the `unbound vit.vmeta` abort. Each message names the flag, the preset's value and
-  the value given (goals/vision-tower/13-vision-with-drafting-on.md).
+  the value given (goals/vision-tower/13-vision-with-drafting-on.md). A refusal is proved live on
+  typhon: `-c 300000` and `--spec-draft-n-max 9` each exit 2 before the weight load
+  (goals/vision-tower/evidence/card-session-1120/preflight/).
+- **Breaking for a serve script that raises `--ctx-size` past the preset:** the context check
+  now refuses it at once. The `ds4.1` serve scripts on typhon pass `-c 262144` by default and
+  exit 2 with the new check; set `WRIGHT_CTX=131072` (or serve a preset that pins the longer
+  context) until the presets gain a long-context variant.
 - `scripts/purge-typhon-deploy.sh` renames aside every cache a test deploy on the Gaudi host can
   replay, so a boot provably compiles everything instead of loading old recipes.
 - **A benchmark shows what prompt processing costs the streams that decode.**

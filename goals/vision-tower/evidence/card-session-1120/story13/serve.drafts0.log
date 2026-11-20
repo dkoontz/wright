@@ -1,0 +1,142 @@
+08:08:23 INFO model: DeepSeek-V4.1-Flash from /mnt/inference/models/DeepSeek-V4.1-Flash-1017, preset deepseek_v41-gaudi2
+08:08:24 INFO settings: RESIN_GAUDI_CACHE=/mnt/inference/wright-vision/ds4.1/cache HABANA_LOGS=/mnt/inference/wright-vision/ds4.1/logs/synapse
+08:08:25 WARNING rank 1: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:08:25 WARNING rank 3: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:08:25 WARNING rank 4: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:08:25 WARNING rank 6: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:08:25 WARNING rank 7: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:08:25 WARNING habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:08:25 WARNING rank 5: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:08:25 WARNING rank 2: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:08:25 INFO kernels: <1 s
+08:08:32 INFO cards: modules 0,1,2,3,4,5,6,7
+08:08:32 INFO KV pool: at most 32 GiB per card, 258 GiB in total, from 95 GiB free and 59 GiB of weights per card
+08:08:33 INFO kernels done in 8 s
+08:08:33 INFO weights:   0%  0.0/59.4 GiB per card, slowest rank 0 at 0%
+08:08:54 INFO weights:   4%  2.5/59.4 GiB per card, 122 MiB/s, about 7 min 57 s left, estimated, slowest rank 4 at 3%
+08:09:24 INFO weights:   5%  3.2/59.4 GiB per card, 64 MiB/s, about 14 min 58 s left, estimated, slowest rank 0 at 5%, layer 1 of 40
+08:09:54 INFO weights:   5%  3.2/59.4 GiB per card, 40 MiB/s, about 23 min 46 s left, estimated, slowest rank 0 at 5%, layer 1 of 40
+08:10:13 INFO layer 0 in 78 s
+08:10:24 INFO weights:   7%  4.1/59.4 GiB per card, 38 MiB/s, about 25 min 06 s left, estimated, slowest rank 0 at 7%, layer 2 of 40
+08:10:54 INFO weights:  10%  5.8/59.4 GiB per card, 42 MiB/s, about 21 min 53 s left, estimated, slowest rank 0 at 10%, layer 2 of 40
+08:11:24 INFO weights:  12%  7.1/59.4 GiB per card, 42 MiB/s, about 21 min 02 s left, estimated, slowest rank 0 at 12%, layer 2 of 40
+08:11:55 INFO weights:  15%  8.9/59.4 GiB per card, 45 MiB/s, about 18 min 57 s left, estimated, slowest rank 7 at 15%, layer 2 of 40
+08:12:25 INFO weights:  18%  10.8/59.4 GiB per card, 48 MiB/s, about 17 min 22 s left, estimated, slowest rank 7 at 17%, layer 2 of 40
+08:12:55 INFO weights:  21%  12.3/59.4 GiB per card, 48 MiB/s, about 16 min 41 s left, estimated, slowest rank 7 at 20%, layer 2 of 40
+08:13:25 INFO weights:  22%  13.3/59.4 GiB per card, 47 MiB/s, about 16 min 50 s left, estimated, slowest rank 7 at 21%, layer 2 of 40
+08:13:55 INFO weights:  24%  14.3/59.4 GiB per card, 45 MiB/s, about 16 min 56 s left, estimated, slowest rank 6 at 21%, layer 2 of 40
+08:14:21 INFO layer 1 in 248 s
+08:14:25 INFO weights:  26%  15.2/59.4 GiB per card, 44 MiB/s, about 17 min 06 s left, estimated, slowest rank 6 at 23%, layer 2 of 40
+08:14:55 INFO weights:  26%  15.5/59.4 GiB per card, 42 MiB/s, about 17 min 58 s left, estimated, slowest rank 6 at 24%, layer 2 of 40
+08:15:25 INFO weights:  28%  16.4/59.4 GiB per card, 41 MiB/s, about 18 min 03 s left, estimated, slowest rank 6 at 27%, layer 2 of 40
+08:15:55 INFO weights:  28%  16.7/59.4 GiB per card, 39 MiB/s, about 18 min 46 s left, estimated, slowest rank 0 at 28%, layer 3 of 40
+08:15:56 INFO layer 2 in 19 s
+08:16:16 INFO layer 3 in 20 s
+08:16:25 INFO weights:  31%  18.5/59.4 GiB per card, 40 MiB/s, about 17 min 20 s left, estimated, slowest rank 0 at 31%, layer 5 of 40
+08:16:37 INFO layer 4 in 21 s
+08:16:55 INFO weights:  33%  19.4/59.4 GiB per card, 40 MiB/s, about 17 min 13 s left, estimated, slowest rank 0 at 33%, layer 6 of 40
+08:16:56 INFO layer 5 in 19 s
+08:17:15 INFO layer 6 in 19 s
+08:17:25 INFO weights:  36%  21.2/59.4 GiB per card, 41 MiB/s, about 15 min 59 s left, estimated, slowest rank 0 at 36%, layer 8 of 40
+08:17:33 INFO layer 7 in 18 s
+08:17:51 INFO layer 8 in 18 s
+08:17:55 INFO weights:  39%  23.0/59.4 GiB per card, 42 MiB/s, about 14 min 50 s left, estimated, slowest rank 0 at 39%, layer 10 of 40
+08:18:08 INFO layer 9 in 17 s
+08:18:25 INFO weights:  40%  23.9/59.4 GiB per card, 41 MiB/s, about 14 min 41 s left, estimated, slowest rank 0 at 40%, layer 11 of 40
+08:18:26 INFO layer 10 in 18 s
+08:18:44 INFO layer 11 in 18 s
+08:18:55 INFO weights:  43%  25.6/59.4 GiB per card, 42 MiB/s, about 13 min 39 s left, estimated, slowest rank 0 at 43%, layer 13 of 40
+08:19:00 INFO layer 12 in 17 s
+08:19:21 INFO layer 13 in 20 s
+08:19:25 INFO weights:  46%  27.4/59.4 GiB per card, 43 MiB/s, about 12 min 41 s left, estimated, slowest rank 0 at 46%, layer 15 of 40
+08:19:55 INFO weights:  50%  29.5/59.4 GiB per card, 44 MiB/s, about 11 min 33 s left, estimated, slowest rank 7 at 49%, layer 15 of 40
+08:20:25 INFO weights:  53%  31.2/59.4 GiB per card, 45 MiB/s, about 10 min 43 s left, estimated, slowest rank 6 at 52%, layer 15 of 40
+08:20:55 INFO weights:  56%  33.4/59.4 GiB per card, 46 MiB/s, about 9 min 38 s left, estimated, slowest rank 6 at 55%, layer 15 of 40
+08:21:25 INFO weights:  60%  35.4/59.4 GiB per card, 47 MiB/s, about 8 min 42 s left, estimated, slowest rank 5 at 58%, layer 15 of 40
+08:21:55 INFO weights:  63%  37.5/59.4 GiB per card, 48 MiB/s, about 7 min 49 s left, estimated, slowest rank 5 at 61%, layer 15 of 40
+08:22:07 INFO layer 14 in 167 s
+08:22:26 INFO weights:  66%  39.0/59.4 GiB per card, 48 MiB/s, about 7 min 16 s left, estimated, slowest rank 5 at 64%, layer 15 of 40
+08:22:56 INFO weights:  67%  39.9/59.4 GiB per card, 47 MiB/s, about 7 min 00 s left, estimated, slowest rank 5 at 67%, layer 15 of 40
+08:23:22 INFO layer 15 in 22 s
+08:23:26 INFO weights:  69%  41.0/59.4 GiB per card, 47 MiB/s, about 6 min 41 s left, estimated, slowest rank 7 at 69%, layer 17 of 40
+08:23:43 INFO layer 16 in 21 s
+08:23:56 INFO weights:  70%  41.8/59.4 GiB per card, 46 MiB/s, about 6 min 27 s left, estimated, slowest rank 7 at 70%, layer 18 of 40
+08:24:03 INFO layer 17 in 21 s
+08:24:26 INFO weights:  72%  42.7/59.4 GiB per card, 46 MiB/s, about 6 min 11 s left, estimated, slowest rank 7 at 72%, layer 19 of 40
+08:24:26 INFO layer 18 in 23 s
+08:24:51 INFO layer 19 in 25 s
+08:24:56 INFO weights:  75%  44.5/59.4 GiB per card, 46 MiB/s, about 5 min 29 s left, estimated, slowest rank 7 at 75%, layer 21 of 40
+08:25:18 INFO layer 20 in 27 s
+08:25:26 INFO weights:  76%  45.4/59.4 GiB per card, 46 MiB/s, about 5 min 12 s left, estimated, slowest rank 7 at 76%, layer 22 of 40
+08:25:39 INFO layer 21 in 21 s
+08:25:56 INFO weights:  78%  46.3/59.4 GiB per card, 45 MiB/s, about 4 min 55 s left, estimated, slowest rank 7 at 78%, layer 23 of 40
+08:26:00 INFO layer 22 in 21 s
+08:26:23 INFO layer 23 in 23 s
+08:26:26 INFO weights:  81%  48.1/59.4 GiB per card, 46 MiB/s, about 4 min 13 s left, estimated, slowest rank 7 at 81%, layer 25 of 40
+08:26:48 INFO layer 24 in 25 s
+08:26:56 INFO weights:  82%  48.9/59.4 GiB per card, 45 MiB/s, about 3 min 55 s left, estimated, slowest rank 7 at 82%, layer 26 of 40
+08:27:12 INFO layer 25 in 25 s
+08:27:26 INFO weights:  84%  49.8/59.4 GiB per card, 45 MiB/s, about 3 min 37 s left, estimated, slowest rank 7 at 84%, layer 27 of 40
+08:27:33 INFO layer 26 in 21 s
+08:27:55 INFO layer 27 in 22 s
+08:27:56 INFO weights:  87%  51.6/59.4 GiB per card, 45 MiB/s, about 2 min 55 s left, estimated, slowest rank 7 at 87%, layer 29 of 40
+08:28:17 INFO layer 28 in 22 s
+08:28:26 INFO weights:  88%  52.5/59.4 GiB per card, 45 MiB/s, about 2 min 37 s left, estimated, slowest rank 7 at 88%, layer 30 of 40
+08:28:40 INFO layer 29 in 23 s
+08:28:56 INFO weights:  90%  53.4/59.4 GiB per card, 45 MiB/s, about 2 min 18 s left, estimated, slowest rank 7 at 90%, layer 31 of 40
+08:29:03 INFO layer 30 in 24 s
+08:29:25 INFO layer 31 in 22 s
+08:29:26 INFO weights:  93%  55.1/59.4 GiB per card, 45 MiB/s, about 1 min 36 s left, estimated, slowest rank 7 at 93%, layer 33 of 40
+08:29:47 INFO layer 32 in 22 s
+08:29:56 INFO weights:  94%  56.0/59.4 GiB per card, 45 MiB/s, about 77 s left, estimated, slowest rank 7 at 94%, layer 34 of 40
+08:30:10 INFO layer 33 in 22 s
+08:30:26 INFO weights:  96%  56.9/59.4 GiB per card, 44 MiB/s, about 57 s left, estimated, slowest rank 7 at 96%, layer 35 of 40
+08:30:32 INFO layer 34 in 22 s
+08:30:53 INFO layer 35 in 21 s
+08:30:56 INFO weights:  99%  58.7/59.4 GiB per card, 45 MiB/s, about 16 s left, estimated, slowest rank 7 at 99%, layer 37 of 40
+08:31:16 INFO layer 36 in 22 s
+08:31:26 INFO weights:  99%  59.4/59.4 GiB per card, 44 MiB/s, about 13 s left, estimated, slowest rank 7 at 100%, layer 38 of 40
+08:31:39 INFO layer 37 in 23 s
+08:31:56 INFO weights:  99%  59.4/59.4 GiB per card, 43 MiB/s, about 14 s left, estimated, slowest rank 7 at 102%, layer 39 of 40
+08:32:04 INFO layer 38 in 25 s
+08:32:26 INFO weights:  99%  59.4/59.4 GiB per card, 42 MiB/s, about 14 s left, estimated, slowest rank 7 at 103%, layer 40 of 40
+08:32:27 INFO layer 39 in 23 s
+08:32:27 INFO ds41 rank 0/8: weights in 1434 s
+08:32:28 INFO ds41: cache 10278 slabs, 25.7 GiB per card
+08:32:29 INFO weights done in 23 min 55 s
+08:32:29 INFO recipes:  57%  181/318 graphs per card, 30/144 compiled, 151 from the cache, slowest rank 1 at 57%
+08:32:29 INFO recipes: 318 graphs in 1.4 s: 15 compiled (5 s of compile time on 15 threads), 129 compiled by another process, 174 from the cache; slowest: ds41_attn_T16_S16_C256_Q1_r2_B1056_A52680_g8 0.4 s, ds41_attn_win_T32_S32_C256_Q1_eg 0.4 s, ds41_attn_out_T64_B1056_A52680 0.4 s
+08:32:31 INFO KV pool: 25.7 GiB per card, 205.8 GiB in total; 10,278 of 10,278 slabs free; holds 13,132,800 tokens in one sequence
+08:32:31 INFO KV pool: holds 8 of 8 sequences at 131,072 tokens
+08:32:31 INFO warming up
+08:32:32 INFO recipes done in 2 s
+08:32:32 INFO warm-up done in <1 s
+08:32:32 INFO ready after 24 min 07 s: kernels 8 s, weights 23 min 55 s (62.2 GiB per card, 44 MiB/s), recipes 2 s (144 compiled, 174 from the cache), warm-up <1 s
+08:32:32 INFO deepseek_v41-gaudi2 on 8 cards is ready at http://0.0.0.0:8083
+08:33:02 INFO chatcmpl_0000000000000001: POST /v1/chat/completions received
+08:33:02 INFO chatcmpl_0000000000000001: queued behind 0 requests: 1 messages, 0 tools, max_output_tokens 16, stream false
+08:33:02 INFO chatcmpl_0000000000000001: admitted as engine request #2 after 2.1 ms queued: 7 prompt tokens, 0 cached
+08:33:02 INFO chatcmpl_0000000000000001: prefill done: 7 tokens computed (0 cached) in 43.2 ms (162 tok/s); first token 43.5 ms after admission
+08:33:02 INFO step 66 decode: 1 rows [chatcmpl_0000000000000001]: 1 tokens in 9.6 ms (104 tok/s)
+08:33:02 INFO chatcmpl_0000000000000001: finished (stop): 2 tokens generated in 0.01 s (160 tok/s; per step min 104 / median 104 / max 104 tok/s); 0.06 s since admission, first token after 43.5 ms
+08:33:03 INFO chatcmpl_0000000000000002: POST /v1/chat/completions received
+08:33:03 INFO chatcmpl_0000000000000002: queued behind 0 requests: 1 messages, 0 tools, max_output_tokens 48, stream false
+08:33:03 INFO chatcmpl_0000000000000002: admitted as engine request #3 after 303.4 ms queued: 273 prompt tokens, 0 cached
+08:33:03 INFO ds41 vision: compiling the 32x64 tower
+08:33:03 INFO chatcmpl_0000000000000002: prefill done: 273 tokens computed (0 cached) in 503.0 ms (543 tok/s); first token 503.5 ms after admission
+08:33:03 INFO step 69 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.7 ms (103 tok/s)
+08:33:03 INFO step 70 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.3 ms (107 tok/s)
+08:33:03 INFO step 71 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.3 ms (107 tok/s)
+08:33:03 INFO step 72 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.4 ms (106 tok/s)
+08:33:03 INFO step 73 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.4 ms (107 tok/s)
+08:33:03 INFO step 74 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.6 ms (104 tok/s)
+08:33:03 INFO step 75 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.4 ms (107 tok/s)
+08:33:03 INFO step 76 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.4 ms (107 tok/s)
+08:33:03 INFO step 77 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.3 ms (107 tok/s)
+08:33:03 INFO step 78 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.4 ms (106 tok/s)
+08:33:03 INFO step 79 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.4 ms (107 tok/s)
+08:33:03 INFO step 80 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.4 ms (107 tok/s)
+08:33:03 INFO step 81 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.4 ms (106 tok/s)
+08:33:04 INFO step 82 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.3 ms (107 tok/s)
+08:33:04 INFO step 83 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 9.7 ms (103 tok/s)
+08:33:04 INFO chatcmpl_0000000000000002: finished (stop): 16 tokens generated in 0.15 s (106 tok/s; per step min 103 / median 107 / max 107 tok/s); 0.65 s since admission, first token after 503.5 ms

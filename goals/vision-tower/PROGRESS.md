@@ -2,6 +2,21 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-20 — Card session done: stories 08/10/12 PASS live, 13 matrix {0,3} PASS (worker 24)
+
+All four queued checks ran on typhon at ctx 131072, repo 13d7def. Story 13: matrix cells
+(a) drafts 3 + text, (b) drafts 3 + image, (c) drafts 0 + text, (d) drafts 0 + image all
+reached ready and answered right; accept length 4.000 proves the drafter live; drafts 5
+NOT RUN (3 stands in). Preflight LIVE: both refused boots exit 2 before the weight load.
+Story 10: decode c=4 293 tok/s, single-stream 212-266 tok/s vs baseline median 145 /
+p90 190, PASS within 10%. Story 08: live 400 "this model serves text only..." from a
+qwen4_exp-gaudi2 boot on port 8085, PASS. Story 12: 4/4 published examples verbatim,
+prompt_tokens match, criterion closed. FINDINGS: serve.sh's default WRIGHT_CTX=262144
+now exits 2 at once (both deployments need the default changed or a 256k preset); and
+`wright -m <path>` cannot detect Qwen3.8-Flash-Next-FP8 (qwen4_exp missing from
+detect.py), so story 08 booted via `python -m deploy.serving`. Cards free at 768 MiB.
+Evidence: evidence/card-session-1120/. Report: reports/story-card-session-final.md.
+
 ## 2026-11-20 — Card session running (worker 24); worker 23 died on its own model (coordinator)
 
 User rule: dispatch workers with --model flourite/qwen3.8-flash-next — a model that stays

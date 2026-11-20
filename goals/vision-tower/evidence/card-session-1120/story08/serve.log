@@ -1,0 +1,75 @@
+08:35:40 INFO settings: RESIN_GAUDI_CACHE=/home/dkoontz/evidence/card-session-matrix/story08/cache HABANA_LOGS=/home/dkoontz/evidence/card-session-matrix/story08/logs
+08:35:42 INFO kernels:  63%  166/264 kernels, slowest rank 0 at 0%, waits for the kernel build of another process
+08:35:53 WARNING rank 4: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:35:53 WARNING rank 7: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:35:53 WARNING rank 2: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:35:53 WARNING rank 5: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:35:53 WARNING rank 6: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:35:53 WARNING rank 1: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:35:53 WARNING habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:35:53 WARNING rank 3: habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
+08:36:00 INFO cards: modules 0,1,2,3,4,5,6,7
+08:36:00 INFO KV pool: at most 70 GiB per card, 560 GiB in total, from 95 GiB free and 22 GiB of weights per card
+08:36:01 INFO kernels done in 19 s
+08:36:01 INFO weights:   0%  0.0/21.6 GiB per card, slowest rank 0 at 0%
+08:36:11 INFO weights:   0%  0.0/21.6 GiB per card, slowest rank 0 at 0%
+08:36:41 INFO weights:   6%  1.4/21.6 GiB per card, 36 MiB/s, about 9 min 36 s left, estimated, slowest rank 0 at 6%
+08:37:11 INFO weights:   9%  2.1/21.6 GiB per card, 30 MiB/s, about 11 min 10 s left, estimated, slowest rank 0 at 9%
+08:37:41 INFO weights:  14%  3.1/21.6 GiB per card, 31 MiB/s, about 10 min 04 s left, estimated, slowest rank 3 at 13%
+08:38:11 INFO weights:  18%  3.9/21.6 GiB per card, 31 MiB/s, about 9 min 49 s left, estimated, slowest rank 0 at 18%
+08:38:41 INFO weights:  22%  4.7/21.6 GiB per card, 30 MiB/s, about 9 min 43 s left, estimated, slowest rank 0 at 22%
+08:39:11 INFO weights:  25%  5.4/21.6 GiB per card, 29 MiB/s, about 9 min 30 s left, estimated, slowest rank 0 at 25%
+08:39:41 INFO weights:  30%  6.5/21.6 GiB per card, 30 MiB/s, about 8 min 29 s left, estimated, slowest rank 0 at 30%
+08:40:11 INFO weights:  34%  7.3/21.6 GiB per card, 30 MiB/s, about 8 min 13 s left, estimated, slowest rank 0 at 34%
+08:40:41 INFO weights:  39%  8.5/21.6 GiB per card, 31 MiB/s, about 7 min 09 s left, estimated, slowest rank 0 at 39%
+08:41:11 INFO weights:  44%  9.6/21.6 GiB per card, 32 MiB/s, about 6 min 29 s left, estimated, slowest rank 0 at 44%
+08:41:41 INFO weights:  48%  10.3/21.6 GiB per card, 31 MiB/s, about 6 min 14 s left, estimated, slowest rank 0 at 48%
+08:42:11 INFO weights:  53%  11.3/21.6 GiB per card, 31 MiB/s, about 5 min 34 s left, estimated, slowest rank 0 at 53%
+08:42:41 INFO weights:  57%  12.4/21.6 GiB per card, 32 MiB/s, about 4 min 56 s left, estimated, slowest rank 0 at 57%
+08:43:11 INFO weights:  61%  13.1/21.6 GiB per card, 31 MiB/s, about 4 min 38 s left, estimated, slowest rank 0 at 61%
+08:43:41 INFO weights:  66%  14.2/21.6 GiB per card, 32 MiB/s, about 4 min 01 s left, estimated, slowest rank 0 at 66%
+08:44:11 INFO weights:  71%  15.2/21.6 GiB per card, 32 MiB/s, about 3 min 25 s left, estimated, slowest rank 0 at 71%
+08:44:41 INFO weights:  74%  15.9/21.6 GiB per card, 31 MiB/s, about 3 min 05 s left, estimated, slowest rank 0 at 74%
+08:45:11 INFO weights:  79%  17.0/21.6 GiB per card, 32 MiB/s, about 2 min 29 s left, estimated, slowest rank 0 at 79%
+08:45:41 INFO weights:  84%  18.0/21.6 GiB per card, 32 MiB/s, about 1 min 54 s left, estimated, slowest rank 0 at 84%
+08:46:11 INFO weights:  88%  19.1/21.6 GiB per card, 32 MiB/s, about 79 s left, estimated, slowest rank 0 at 88%
+08:46:41 INFO weights:  93%  20.2/21.6 GiB per card, 32 MiB/s, about 45 s left, estimated, slowest rank 0 at 93%
+08:47:11 INFO weights:  97%  20.9/21.6 GiB per card, 32 MiB/s, about 23 s left, estimated, slowest rank 0 at 97%
+08:47:41 INFO weights:  99%  21.6/21.6 GiB per card, 32 MiB/s, about 7 s left, estimated, slowest rank 0 at 102%
+08:48:11 INFO weights:  99%  21.6/21.6 GiB per card, 30 MiB/s, about 7 s left, estimated, slowest rank 0 at 106%
+08:48:41 INFO weights:  99%  21.6/21.6 GiB per card, 29 MiB/s, about 7 s left, estimated, slowest rank 0 at 110%
+08:48:55 INFO fnext: 26.1 GB of weights in 774.1 s (48 layers)
+08:48:55 INFO weights done in 12 min 54 s
+08:48:55 INFO recipes:   0%  0/87 graphs per card, 0/87 compiled, 0 from the cache, slowest rank 0 at 0%
+08:48:56 INFO recipes: 87 graphs in 1.1 s: 19 compiled (18 s of compile time on 19 threads), 68 compiled by another process, 0 from the cache; slowest: fnext_ple_dec_T1_NB120330_g_r8d8_p8 1.0 s, fnext_gdn_dec_T1_NB120330_r8d8_p8 1.0 s, fnext_moe_T1_r8d8_p8 1.0 s
+08:48:58 INFO KV pool: 58.8 GiB per card, 470.0 GiB in total; 2,864 of 2,864 slabs free; holds 2,564,352 tokens in one sequence
+08:48:58 INFO KV pool: holds 16 of 16 sequences at 2,048 tokens
+08:48:58 INFO warming up
+08:48:59 INFO recipes done in 3 s
+08:48:59 INFO warm-up done in <1 s
+08:48:59 INFO ready after 13 min 18 s: kernels 19 s, weights 12 min 54 s (24.3 GiB per card, 32 MiB/s), recipes 3 s (87 compiled, 0 from the cache), warm-up <1 s
+08:48:59 INFO qwen4_exp-gaudi2 on 8 cards is ready at http://127.0.0.1:8085
+08:49:41 INFO chatcmpl_0000000000000001: POST /v1/chat/completions received
+08:49:41 INFO chatcmpl_0000000000000001: queued behind 0 requests: 1 messages, 0 tools, max_output_tokens 48, stream false
+08:49:41 INFO chatcmpl_0000000000000001: request admission failed: ValueError: this model serves text only; remove image and video inputs
+08:49:41 INFO chatcmpl_0000000000000002: POST /v1/chat/completions received
+08:49:41 INFO chatcmpl_0000000000000002: queued behind 0 requests: 1 messages, 0 tools, max_output_tokens 16, stream false
+08:49:41 INFO chatcmpl_0000000000000002: admitted as engine request #2 after 1.5 ms queued: 55 prompt tokens, 0 cached
+08:49:41 INFO chatcmpl_0000000000000002: prefill done: 55 tokens computed (0 cached) in 66.1 ms (832 tok/s); first token 66.4 ms after admission
+08:49:41 INFO step 66 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.3 ms (121 tok/s)
+08:49:41 INFO step 67 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.3 ms (120 tok/s)
+08:49:41 INFO step 68 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.1 ms (123 tok/s)
+08:49:41 INFO step 69 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.2 ms (123 tok/s)
+08:49:41 INFO step 70 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.3 ms (120 tok/s)
+08:49:41 INFO step 71 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.3 ms (121 tok/s)
+08:49:42 INFO step 72 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.2 ms (123 tok/s)
+08:49:42 INFO step 73 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.1 ms (123 tok/s)
+08:49:42 INFO step 74 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.1 ms (123 tok/s)
+08:49:42 INFO step 75 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.2 ms (123 tok/s)
+08:49:42 INFO step 76 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.2 ms (122 tok/s)
+08:49:42 INFO step 77 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.1 ms (123 tok/s)
+08:49:42 INFO step 78 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.2 ms (122 tok/s)
+08:49:42 INFO step 79 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.2 ms (123 tok/s)
+08:49:42 INFO step 80 decode: 1 rows [chatcmpl_0000000000000002]: 1 tokens in 8.2 ms (121 tok/s)
+08:49:42 INFO chatcmpl_0000000000000002: finished (length): 16 tokens generated in 0.13 s (125 tok/s; per step min 120 / median 123 / max 123 tok/s); 0.19 s since admission, first token after 66.4 ms
+08:49:51 INFO graph compilations after startup: 0

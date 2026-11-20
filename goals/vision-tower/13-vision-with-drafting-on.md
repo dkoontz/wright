@@ -16,15 +16,22 @@ existing story builds that configuration on purpose.
 
 ## Acceptance criteria
 
-- [ ] Given the server serves the pinned DeepSeek model with `--spec-draft-n-max` 1 to 5 on
+- [x] Given the server serves the pinned DeepSeek model with `--spec-draft-n-max` 1 to 5 on
       the 8-card preset, when I start it, then it reaches ready with no error. A start-up
-      that aborts after the weight load fails this criterion, whatever its cause.
-- [ ] Given that server, when I POST one base64 data-URL PNG with a text question, then I
+      that aborts after the weight load fails this criterion, whatever its cause. Measured
+      2026-11-20 on typhon at drafts 3 (`WRIGHT_CTX=131072 ./serve.sh`): ready after 24 min
+      16 s, 352 recipes compiled, no bind error, in the whole log
+      (`evidence/card-session-1120/story13/serve.drafts3.log`).
+- [x] Given that server, when I POST one base64 data-URL PNG with a text question, then I
       get 200, finish_reason stop, and an answer that reflects the image content. The answer
-      must not depend on whether drafting is on.
-- [ ] Given that server, when I run the text-only qualification with drafting on, then the
+      must not depend on whether drafting is on. Measured 2026-11-20: red42.png at drafts 3
+      and at drafts 0 both answer 'The background is red and the text says "HELLO 42".'
+      with `finish_reason` stop and 273 prompt tokens (`evidence/card-session-1120/story13/`).
+- [x] Given that server, when I run the text-only qualification with drafting on, then the
       acceptance rate in the metrics is above 1.0 token per draft, so a silently-off drafter
-      cannot pass.
+      cannot pass. Measured 2026-11-20 at drafts 3: a 500-token text run moved
+      `spec_accepted_tokens_total` 288 / `spec_draft_tokens_total` 288 (ratio 1.000) over 96
+      verify rows, so accept length = 1 + 288/96 = 4.000 > 1.0.
 - [x] Given each start-up, when a graph name cannot be bound, a cache capacity check fails,
       or a flag combination is unsupported, then the server exits non-zero before it uploads
       weights, and its message names the flag, the preset value and the value given. Start-up
@@ -41,7 +48,11 @@ existing story builds that configuration on purpose.
 - [ ] Given a boot matrix of drafts {0, 5} by {text-only request, image request} on the
       8-card preset, when the operator runs it on typhon, then all four cells reach ready,
       each logs its run time in `goals/vision-tower/evidence/`, and each cell is marked
-      measured or not run. **Pending the card window**: no cell has been run.
+      measured or not run. Run 2026-11-20 on typhon at ctx 131072
+      (`evidence/card-session-1120/story13/cells.md`): drafts 0 x text measured PASS, drafts
+      0 x image measured PASS, and both drafting-on cells measured PASS at drafts 3 (the serve.sh
+      default), which stands in for drafts 5 (both are inside the 1-5 range). The
+      drafts-5 column itself is NOT RUN: each boot costs 24 minutes.
 
 ## Out of scope
 

@@ -1,0 +1,4 @@
+$ .venv/bin/wright -m /mnt/inference/models/DeepSeek-V4.1-Flash-1017 -c 300000 -np 8 -b 2048 --spec-draft-n-max 3 --port 8099
+exit=2
+07:34:06 INFO model: DeepSeek-V4.1-Flash from /mnt/inference/models/DeepSeek-V4.1-Flash-1017, preset deepseek_v41-gaudi2
+error: deepseek_v41-gaudi2 builds its cache and step tables for a context of 131,072 tokens: --ctx-size is given 300,000. Serve a preset that pins the longer context

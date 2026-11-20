@@ -1,0 +1,1 @@
+{"model": "Qwen/Qwen3.8-Flash-Next-FP8", "messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 16, "temperature": 0}
