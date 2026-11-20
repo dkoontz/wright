@@ -2,6 +2,20 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-20 — Card session closed; production restarted (coordinator)
+
+Worker 24's session (ctx_8c7ddfccbc7a) passed all four queued checks (report
+`reports/story-card-session-final.md`, evidence `evidence/card-session-1120/`, commit
+3bb636e): story 13 matrix PASS at drafts {0,3} (drafts 5 not run — logged), preflight
+transcripts exit 2 before any weight load, story 10 PASS (decode 293 tok/s vs production
+baseline median 145), story 08 live 400 PASS, story 12 4/4 verbatim PASS. Stories 01-06,
+08-12 closed; 13 open only on the drafts-5 cell; 14 parked. Production
+~/inference/wright/ds4.1 restarted on its 0.3.0 tree, ready 09:25 UTC, port 8083.
+Two decisions for the user: (1) check_context_length refuses both serve.sh files'
+WRIGHT_CTX=262144 — change the preset to pin 262,144 for the 8-card deployment or soften
+the check, before either deployment syncs wright; (2) detect.py misses qwen4_exp
+architecture, so `wright -m` cannot boot Qwen3.8-Flash-Next-FP8.
+
 ## 2026-11-20 — Card session done: stories 08/10/12 PASS live, 13 matrix {0,3} PASS (worker 24)
 
 All four queued checks ran on typhon at ctx 131072, repo 13d7def. Story 13: matrix cells
