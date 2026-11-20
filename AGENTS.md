@@ -56,7 +56,14 @@ Build the Rust extension into the virtual environment:
 uv run python scripts/rust_build_and_types.py   # maturin develop + stub refresh
 ```
 
-Run checks that work without Gaudi hardware (this is what CI runs):
+Run checks that work without Gaudi hardware (this is what CI runs). The workspace-wide
+Rust checks need a Linux host: `resin-py` does not compile on macOS, because parts of it
+are gated to Linux (`target_os = "linux"`) while some of their dependencies are
+referenced on every platform (`resin-gaudi` alone is portable and builds on a mac). A
+stale `resin/_resin.abi3.so` from an older build makes some tests in `tests/` fail to
+import on a mac; that is a missing build, not a code defect. On a non-Linux host, run
+`cargo clippy --locked -p resin-gaudi` and `cargo test --locked -p resin-gaudi`, plus the
+ruff and ty checks below.
 
 ```bash
 cargo clippy --locked --workspace --all-targets -- -D warnings
