@@ -1,0 +1,1 @@
+{"error":{"message":"request admission failed: ValueError: this model serves text only; remove image and video inputs","type":"invalid_request_error"}}

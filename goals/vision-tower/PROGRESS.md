@@ -2,6 +2,27 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-20 — Story 08 CLOSED on the Qwen3.5-0.8B preset (coordinator)
+
+All three criteria measured on typhon with `qwen3_5-0.8b-gaudi2`: one card (module 0), port
+8085, tree 953a08b (the production Wright 0.3.0 checkout), ready after 22 s. Image POST →
+400 `invalid_request_error` "this model serves text only; remove image and video inputs"
+(twice, server alive, no traceback); text control → 200 stop ("Paris" before, "Berlin"
+after); `/v1/models` → `supports_vision: false`, `input_modalities: ["text"]`. Server
+stopped 18:17:44 UTC; eight cards at the 768 MiB baseline; production not touched.
+Evidence `evidence/story08-qwen35-08b/`. Boot needs no purge and no maturin: Python only,
+86 recipes compiled in 5 s. Stories now done: 01-12. Open: 13 (drafts-5 cell), 14.
+
+## 2026-11-20 — Story 08 reworded to text-only presets; Qwen3.5-0.8B staged (coordinator)
+
+Story 08 now asks that a **preset** with `media=False` refuse images, not that a model be
+natively text-only. No supported checkpoint is text-only: Qwen3.8-27B, the Qwen3.5 dense
+sizes, GLM-5.3-Flash, Qwen3.8-Flash-Next-FP8 and DeepSeek-V4.1-Flash all declare a
+`vision_config`. The story file records that table, names `qwen3_5-0.8b-gaudi2` as the
+test preset, and keeps the 2026-11-20 `qwen4_exp-gaudi2` run as PASS for the refusal path
+with its three Qwen3.5 cells marked NOT RUN. The file name stays for stable links.
+Weights downloaded on typhon to `/mnt/inference/models/Qwen3.5-0.8B-FP8` (revision
+`1423a80`, 1.2 GB, 11 files), enough for one card. The refusal run still needs a free card.
 ## 2026-11-20 — Card session closed; production restarted (coordinator)
 
 Worker 24's session (ctx_8c7ddfccbc7a) passed all four queued checks (report

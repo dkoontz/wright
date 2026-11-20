@@ -1,0 +1,1 @@
+{"model":"qwen35-08b-textonly","messages":[{"role":"user","content":"What is the capital of Germany? Answer in one word."}],"max_tokens":16,"temperature":0}

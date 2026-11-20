@@ -61,7 +61,7 @@ model. `/v1/models` reports it as `supports_vision`.
 - [05-images-stay-in-the-conversation](05-images-stay-in-the-conversation.md) — As an app developer, I want earlier images to stay in the conversation, so that I can ask follow-ups. Requires: #2
 - [06-image-tokens-count-in-the-context-limit](06-image-tokens-count-in-the-context-limit.md) — As an app developer, I want image tokens counted in the context limit, so that long requests fail like text ones. Requires: #2
 - [07-repeat-an-image-without-repeat-work](07-repeat-an-image-without-repeat-work.md) — As an app developer, I want a repeated image to reuse its earlier work, so that repeat calls stay fast. Requires: #2
-- [08-text-only-models-refuse-images](08-text-only-models-refuse-images.md) — As an app developer, I want a text-only model to refuse images clearly, so that I get no silent wrong answer. Requires: #2
+- [08-text-only-models-refuse-images](08-text-only-models-refuse-images.md) — As an app developer, I want a preset that serves text only to refuse images clearly, so that I get no silent wrong answer. Requires: #2
 - [09-v1-models-reports-vision](09-v1-models-reports-vision.md) — As a server operator, I want `/v1/models` to show that this model takes images, so that clients pick it for vision. Requires: #2
 - [10-text-only-speed-holds](10-text-only-speed-holds.md) — As a server operator, I want text-only speed to stay where it is, so that my throughput results hold. Requires: #1
 - [11-image-work-in-metrics](11-image-work-in-metrics.md) — As a server operator, I want each request's image work in the metrics, so that I can find a slow one. Requires: #2
