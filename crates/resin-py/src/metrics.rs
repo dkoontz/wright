@@ -129,6 +129,9 @@ impl RunnerMetrics {
         vision_images = 0, vision_seconds = 0.0,
         vision_cache_hits = 0,
         dp_attention_sync_wait_seconds: "dict[str, Any] | None" = None))]
+    // The snapshot's fields, one argument each: the same shape as the other metric constructors
+    // in this crate (for example `cache.rs:539`).
+    #[allow(clippy::too_many_arguments)]
     fn new(
         forward_execution_seconds: Option<BTreeMap<String, f64>>,
         spec_draft_tokens: u64,
