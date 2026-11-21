@@ -1,0 +1,13 @@
+# Cell a drafter proof: rank="0" deltas, m-before.txt -> m-after-text.txt.
+# The window holds the "Say ok." request and the 600-token text generation.
+counter (rank 0)                 before    after    delta
+generation_tokens_total           146.0    748.0    602.0
+num_requests_total                  8.0     10.0      2.0
+spec_accept_length                  4.0      3.1     -0.9
+spec_accept_rate                    0.6      0.4     -0.2
+spec_accepted_tokens_total        116.0    511.0    395.0
+spec_draft_tokens_total           195.0   1230.0   1035.0
+spec_verify_rows_total             39.0    246.0    207.0
+
+accept length = 1 + accepted_delta/verify_rows_delta = 1 + 395/207 = 2.9082
+accepted/drafted = 395/1035 = 0.3816

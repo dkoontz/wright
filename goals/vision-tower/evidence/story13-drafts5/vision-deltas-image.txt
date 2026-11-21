@@ -1,0 +1,9 @@
+# Cell b: rank="0" deltas across the one image request, m-before-b.txt -> m-after-image.txt.
+# red42 has been in the align cache since phase 1 step S1, so the tower should not launch.
+counter (rank 0)                   before      after      delta
+spec_accepted_tokens_total     522.000000 533.000000  11.000000
+spec_draft_tokens_total        1260.000000 1290.000000  30.000000
+spec_verify_rows_total         252.000000 258.000000   6.000000
+vision_cache_hits_total          6.000000   7.000000   1.000000
+vision_images_total              2.000000   2.000000   0.000000
+vision_seconds_total             0.900198   0.900198   0.000000

@@ -2,6 +2,96 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+## 2026-11-20 — Story 14 verified on Linux; the 8-card gap is now story 15 (coordinator)
+
+Worker 28 (ctx_1b16c63de1e7) finished the Linux verification of story 14. Its result stands:
+the local Engines actor isolates a runner refusal, and the coordinated 8-card path does not.
+
+Worker 28 measured the coordinated layout with real Gloo ranks, no cards. `NotImplementedError`
+from `forward_distributed` gives the refusing client a 500, then the server is gone: the next
+request gets ConnectionRefused, the root rank records `running` False, and every rank records a
+clean close carrying the refusal. That is `tests/test_distributed_http_refusal.py`, 12/12 on
+typhon, added as a `refusal` case to the existing `tests/test_distributed_http.py` Gloo fixture.
+It pins today's behaviour and says so in its name (`..._for_now`). Story 14's first criterion
+therefore stays unchecked: the behaviour it asks for is proven on one serving path and measured
+absent on the other.
+
+Two side findings, both pre-existing and neither caused by story 14:
+
+- **CI's clippy step would fail on this branch.** `RunnerMetrics::new`
+  (`crates/resin-py/src/metrics.rs:132`) took its eighth argument when story 07 added
+  `vision_cache_hits` (`8eb80db`), which trips `clippy::too_many_arguments`. It builds clean on a
+  mac because `resin-py` does not compile here, so nothing local noticed. Fixed with the
+  `#[allow]` the repository already uses for named-field constructors (`cache.rs:539`).
+- **Rustfmt had drifted on eight files** of vision work (`gaudi_ds41.rs`, `gaudi_exec.rs`,
+  `gaudi_glm.rs`, `gaudi_qwen.rs`, `gaudi.rs`, `media_payload.rs`, `resin-core/metrics.rs`,
+  `resin-gaudi/ds41/mod.rs`). The tree was clean at `953a08b`, and no CI step runs `cargo fmt`,
+  which is why it went unnoticed. `cargo fmt --all` now brings it back to the rustfmt AGENTS.md
+  asks for. Formatting only.
+
+`scripts/rust_build_and_types.py` also fails its `scripts/normalize_stubs.py` step on Linux: the
+generated stub carries `Incomplete` in Linux-only classes (`Ds41Fill.fill` and friends), all added
+by vision work, and the script refuses a stub with any `Incomplete` left. CI never runs that
+script, so this hits a developer setup, not the pipeline. Left alone; it needs its own fix.
+
+Story 14's remaining work is `goals/vision-tower/15-refusal-ends-the-8-card-server.md`: put a
+"the runner refused this plan" bit on the collective step gate, the way the native rank gate
+already reads a peer's `ValueError` or `NotImplementedError` (`gaudi_ranks.rs:517-519`). Stories
+done: 01-13. Story 15 is the open one, plus story 14's first criterion.
+
+## 2026-11-20 — Story 14: fix applied, verification running (coordinator)
+
+Worker 27 finished. Its change sits in the working tree, uncommitted: a runner refusal that
+leaves the Engine intact now names its requests to the HTTP actor, which fails those clients and
+keeps serving (`step_failures` mailbox in `crates/resin-core/src/engine.rs`, drained by
+`Session::fail_refused_requests`, handled in `engines_actor`). No new `ErrorKind` variant, and the
+design record explains why: the actor's missing piece was which requests to fail, not which error
+kind it was (`reports/story14-design.md`). Six new tests, four of them on the actor path; the
+coordinator confirmed the merged files match the worker's tree byte for byte, and the
+`resin-core` tests pass on a mac.
+
+Worker 27 found the limit that matters, and the coordinator confirmed it in source: the shipped
+8-card layout does not run that actor. `resin/server/distributed.py:149` takes its step through a
+collective vote, so a refusal there still ends every rank. Worker 28 is verifying the whole thing
+on a Linux host and pinning that coordinated-path behaviour with a new card-free Gloo test.
+Story 14 stays open until worker 28 reports. Stories done: 01-13.
+
+## 2026-11-20 — Story 13 CLOSED; the counter gap was a metrics-timing artifact (coordinator)
+
+The vision service on typhon came up at drafts 5 on its own. That let one card-free session
+close item 1 and settle item 3. Worker 26 (ctx_634c0a6d4c05) ran both checks on the live
+server, read-only, with no restart and no purge.
+
+**Story 13 is closed.** All four matrix cells are MEASURED and PASS
+(`evidence/story13-drafts5/cells.md`). Boot C is a real drafts-5 boot: `-c 262144 -np 8
+--spec-draft-n-max 5`. It reached ready after 32 min 02 s with 352 recipes compiled, no bind
+abort, one `ready` line, and no restart. Text cell: accept length is 1 + 395/207 = 2.908, and
+one verify row takes 5.000 draft tokens, which matches the flag. Image cell: red42 answers at
+273 prompt tokens, word for word the same as at drafts 0.
+
+The cold image path at drafts 5 is step S1 of the counter-gap run, so both image paths are
+covered. One honest limit, recorded in the criterion: boot C ran ctx 262144 and the drafts-0
+boots ran 131072, so those rows differ in context size too. Both answer the same.
+
+**Item 3 is closed as "not a defect".** Five repeats of a cached image, three with new prompt
+text and two byte-identical to the first request, each added 1 hit per rank with 0 images and 0
+seconds (`reports/counter-gap-1120.md`). `vision_cache_hits_total` counts every align-cache
+repeat. `prefix_cache_entries` was 0 in all 29 snapshots, and `prefix_cache_misses_total` moved
+once per request. That LRU stored nothing, so it resolved nothing. `publish_prefix`
+(`crates/resin-core/src/resources/paged_kv.rs:1115-1127`) refuses a resident length that is not
+a whole block, and a 273-token image prompt never reaches one.
+
+The V4b reading of "no counter moves" came from a `/metrics` fetch that predated its own
+request. The actor republishes the metrics snapshot at most once a second
+(`crates/resin-py/src/http.rs:798`), and the runner counters arrive with that refresh. In this
+run, a fetch 0.07 s after a response still showed values from before it, and a fetch 2.1 s later
+had them. Harness rule for later card runs: fetch twice or wait, and check that two snapshot
+files differ before you trust a delta. That one mistake produced a wrong story-07 finding that
+survived a day.
+
+Story 14 stays open. Worker 27 (ctx_56a5e2ae2325, worktree `story14-runner-errors`) is
+implementing it now. Stories done: 01-13.
+
 ## 2026-11-20 — Story 08 CLOSED on the Qwen3.5-0.8B preset (coordinator)
 
 All three criteria measured on typhon with `qwen3_5-0.8b-gaudi2`: one card (module 0), port

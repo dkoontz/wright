@@ -45,14 +45,23 @@ existing story builds that configuration on purpose.
       `reports/story13-preflight.md` for the bound the context check uses, why the arena's
       capacity itself cannot be checked before the weights (it is defined as the memory the
       weights leave free), and what a card-free test does and does not prove.
-- [ ] Given a boot matrix of drafts {0, 5} by {text-only request, image request} on the
+- [x] Given a boot matrix of drafts {0, 5} by {text-only request, image request} on the
       8-card preset, when the operator runs it on typhon, then all four cells reach ready,
       each logs its run time in `goals/vision-tower/evidence/`, and each cell is marked
-      measured or not run. Run 2026-11-20 on typhon at ctx 131072
-      (`evidence/card-session-1120/story13/cells.md`): drafts 0 x text measured PASS, drafts
-      0 x image measured PASS, and both drafting-on cells measured PASS at drafts 3 (the serve.sh
-      default), which stands in for drafts 5 (both are inside the 1-5 range). The
-      drafts-5 column itself is NOT RUN: each boot costs 24 minutes.
+      measured or not run. Measured 2026-11-20 in `evidence/story13-drafts5/cells.md`: all
+      four cells MEASURED and PASS. The drafts-5 column is a real drafts-5 boot, boot C
+      (`-c 262144 -np 8 --spec-draft-n-max 5`): ready after 32 min 02 s, 352 recipes
+      compiled, no bind abort, one `ready` line in the log and no restart. Text cell: "Say
+      ok." answers "Ok" (stop), and a 600-token run moved the rank-0 counters +395 accepted /
+      +1035 drafted / +207 verify rows, so accept length = 1 + 395/207 = 2.908 > 1.0 and
+      drafts per verify row = 5.000, which matches the flag. Image cell: red42 answers at 273
+      prompt tokens, word for word the published answer and the drafts-0 answer, so drafting
+      does not change it. That cell took the align cache, so the cold image path at drafts 5
+      is step S1 of `reports/counter-gap-1120.md` on the same boot: +1 image and +0.8111 s per
+      rank, same 273 tokens, answer right. One honest difference: boot C ran `--context-length
+      262144` and the drafts-0 boots ran 131072, so those two rows differ in context size as
+      well as in drafts. Both answer the text and image requests the same way. The drafts-3
+      cells in `evidence/card-session-1120/story13/cells.md` stay out of this matrix.
 
 ## Out of scope
 

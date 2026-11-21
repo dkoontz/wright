@@ -22,6 +22,14 @@
   A re-measure on the drafts-5 server confirms the counter on every repeat path, including a
   byte-identical repeat of the whole request: each added one hit per rank with no tower launch
   (goals/vision-tower/reports/counter-gap-1120.md).
+- **One bad request no longer ends a local server.** A runner that refuses a plan it already
+  accepted (a text-only build asked for an image) now fails only that step's requests with a 500,
+  and the server keeps listening: an in-flight client finishes and later requests succeed. The
+  refusal travels as the request IDs the Engine put back, not as a new error kind, and a failure
+  that does poison the Engine still stops the server, with a log line that says which happened.
+  This covers a server that runs one local engine per model. The 8-card attention-DP layout keeps
+  its old behaviour; `goals/vision-tower/15-refusal-ends-the-8-card-server.md` owns that path
+  (goals/vision-tower/14-post-accept-runner-error-kills-server.md).
 - **Published image examples.** `docs/vision-examples.md` publishes three example images with the
   exact request for each and the answer the pinned DeepSeek-V4.1-Flash vision build gave, plus a
   two-image request whose answer names both images. A developer can run them against a server and

@@ -1,0 +1,58 @@
+# boot-drafts5.txt — the drafts-5 boot on typhon, 2026-11-20. Captured 20:00 UTC by the counter-gap-1120 worker.
+
+## cmdline of pid 1133288 (tr '\0' ' ' < /proc/1133288/cmdline)
+/mnt/inference/wright-vision/ds4.1/repo/.venv/bin/python /mnt/inference/wright-vision/ds4.1/repo/.venv/bin/wright -m /mnt/inference/models/DeepSeek-V4.1-Flash-1017 -c 262144 -np 8 -b 2048 --spec-draft-n-max 5 --host 0.0.0.0 --port 8083 -a ds41-vision --synapse-log-dir /mnt/inference/wright-vision/ds4.1/logs/synapse --drain-timeout 30 
+## process start time
+    PID                  STARTED     ELAPSED
+1133288 Fri Nov 20 18:28:16 2026    01:32:38
+
+## the ready line and its timestamp (grep -n 'ready after' serve.log)
+132:19:00:19 INFO ready after 32 min 02 s: kernels 20 s, weights 31 min 38 s (63.4 GiB per card, 34 MiB/s), recipes 3 s (352 compiled, 0 from the cache), warm-up <1 s
+## build identity
+ba51e63b833c54875ba00ed2130f1441879ed2ae
+vision-tower
+
+## any unbound line or bind abort (grep -inE 'unbound|bind|abort' serve.log); empty output means none
+rc=1
+
+## DSpark stage lines
+119:18:59:56 INFO DSpark stage 0 in 10 s
+120:19:00:04 INFO DSpark stage 1 in 9 s
+121:19:00:14 INFO DSpark stage 2 in 10 s
+
+## recipe progress + final counts
+125:19:00:16 INFO recipes:  25%  86/352 graphs per card, 86/352 compiled, 0 from the cache, slowest rank 7 at 23%
+126:19:00:17 INFO recipes: 352 graphs in 1.8 s: 67 compiled (16 s of compile time on 67 threads), 285 compiled by another process, 0 from the cache; slowest: ds41_attn_win_T64_S64_C256_Q1_eg 0.7 s, ds41_attn_T64_S64_C256_Q1_r1_B2080_A47295 0.7 s, ds41_attn_pre_T64_S64_C256_Q1_r2oi_G64_R103188_eg 0.7 s
+130:19:00:19 INFO recipes done in 3 s
+132:19:00:19 INFO ready after 32 min 02 s: kernels 20 s, weights 31 min 38 s (63.4 GiB per card, 34 MiB/s), recipes 3 s (352 compiled, 0 from the cache), warm-up <1 s
+
+## /v1/models
+{
+    "object": "list",
+    "data": [
+        {
+            "id": "ds41-vision",
+            "object": "model",
+            "created": 0,
+            "owned_by": "resin",
+            "max_context_tokens": 262144,
+            "max_output_tokens": 262144,
+            "supports_vision": true,
+            "supports_function_calling": true,
+            "supports_reasoning": true,
+            "thinking_levels": [
+                "low",
+                "high",
+                "max"
+            ],
+            "supports_prompt_caching": true,
+            "input_modalities": [
+                "text",
+                "image"
+            ],
+            "output_modalities": [
+                "text"
+            ]
+        }
+    ]
+}

@@ -68,6 +68,7 @@ model. `/v1/models` reports it as `supports_vision`.
 - [12-published-image-examples](12-published-image-examples.md) — As an app developer, I want published image examples with the answer each one gets, so that I can judge my results. Requires: #2
 - [13-vision-with-drafting-on](13-vision-with-drafting-on.md) — As a server operator, I want vision to work with speculative decoding on, so that one server gives both images and text speed. Requires: #2
 - [14-post-accept-runner-error-kills-server](14-post-accept-runner-error-kills-server.md) — As a server operator, I want one bad request to fail only that request, so that other clients keep their answers. Found during story 04 work; no story owns it yet.
+- [15-refusal-ends-the-8-card-server](15-refusal-ends-the-8-card-server.md) — As a server operator, I want one bad image request to fail only that request on the serving layout, so that the other clients of an 8-card server keep their answers. Found while implementing #14; the collective step vote needs a refusal bit.
 
 ## Out of scope
 
