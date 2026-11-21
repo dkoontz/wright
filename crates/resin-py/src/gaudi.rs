@@ -219,8 +219,7 @@ impl Ds41Fill {
             cslots: item::<Option<(usize, usize)>>(layout, "cslots")?.map(Into::into),
             cmp_lat: item(layout, "cmp_lat")?,
             draft: item(layout, "draft")?,
-            vmeta: item::<Option<usize>>(layout, "vmeta")?
-                .map_or(usize::MAX, |v| v as usize),
+            vmeta: item::<Option<usize>>(layout, "vmeta")?.map_or(usize::MAX, |v| v as usize),
             ix_slots: item(layout, "ix_slots")?,
             nbytes: item(layout, "nbytes")?,
             zero: item(layout, "zero")?,

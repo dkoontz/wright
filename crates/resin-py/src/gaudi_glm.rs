@@ -2510,7 +2510,8 @@ impl GlmExecutor {
     /// rank can run fails here, before the followers see it). The draft decision goes with the call's GO.
     fn lead(&mut self, py: Python<'_>, op: u8, plan: &BatchPlan, continues: bool) -> PyResult<()> {
         if let Some(ranks) = self.ranks.as_ref().filter(|r| r.driver) {
-            self.timings.announce += ranks.announce(py, op, Some(plan), continues, false, &[], None)?;
+            self.timings.announce +=
+                ranks.announce(py, op, Some(plan), continues, false, &[], None)?;
         }
         Ok(())
     }

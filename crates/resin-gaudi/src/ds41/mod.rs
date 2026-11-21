@@ -1176,7 +1176,8 @@ mod tests {
             dense_keys: 0,
 
             marker: 0,
-            media: Vec::new(),        };
+            media: Vec::new(),
+        };
         let tables = Tables {
             t: 1,
             ix_slots: 16,

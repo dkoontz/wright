@@ -515,11 +515,16 @@ pub(crate) fn encode_step(
     };
     let rows = plan.map_or(0, |p| p.sampling_params.len());
     let mut out = Vec::with_capacity(STEP_HEAD + wire.len() + rows * SAMPLE_BYTES + 8 * ids.len());
-    let vision_len = vision.as_ref().map_or(0, |(media, align)| {
-        16 + 32 * media.len() + align.len()
-    });
+    let vision_len = vision
+        .as_ref()
+        .map_or(0, |(media, align)| 16 + 32 * media.len() + align.len());
     out.extend_from_slice(&[op, u8::from(continues), u8::from(speculating), fixed]);
-    for value in [rows as u32, wire.len() as u32, ids.len() as u32, vision_len as u32] {
+    for value in [
+        rows as u32,
+        wire.len() as u32,
+        ids.len() as u32,
+        vision_len as u32,
+    ] {
         out.extend_from_slice(&value.to_le_bytes());
     }
     out.extend_from_slice(&wire);
@@ -621,8 +626,7 @@ pub(crate) fn decode_step(bytes: &[u8]) -> PyResult<StepFrame> {
     let mut vision = None;
     if vis > 0 {
         let at = STEP_HEAD + wire + rows * SAMPLE_BYTES + 8 * ids.len();
-        let word64 =
-            |at: usize| i64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+        let word64 = |at: usize| i64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
         let (n, len) = (word(at), word(at + 4));
         if vis != 16 + 32 * n + len || n > 4096 {
             return Err(bad());
@@ -804,16 +808,18 @@ mod tests {
         assert_eq!(back.media.len(), 1);
         // no top-k
         plan.sampling_params[0].top_k = None;
-        let frame =
-            decode_step(&encode_step(OP_FORWARD, false, false, Some(7), Some(&plan), &[], None).unwrap())
-                .unwrap();
+        let frame = decode_step(
+            &encode_step(OP_FORWARD, false, false, Some(7), Some(&plan), &[], None).unwrap(),
+        )
+        .unwrap();
         assert_eq!(frame.fixed, Some(7));
         assert_eq!(frame.plan.unwrap().sampling_params[0].top_k, None);
         assert!(encode_step(OP_FORWARD, false, false, Some(255), Some(&plan), &[], None).is_err());
         // a release: ids, no plan
-        let frame =
-            decode_step(&encode_step(OP_RELEASE, false, false, None, None, &[4, 1 << 40], None).unwrap())
-                .unwrap();
+        let frame = decode_step(
+            &encode_step(OP_RELEASE, false, false, None, None, &[4, 1 << 40], None).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             (frame.op, frame.ids, frame.fixed),
             (OP_RELEASE, vec![4, 1 << 40], None)

@@ -2300,15 +2300,21 @@ impl Ds41Executor {
         let speculating = self.speculating(plan);
         let vision = match &mut self.vision {
             Some(side) if side.used != 0 && !self.model.media.is_empty() => {
-                let bytes =
-                    unsafe { side.host.bytes_mut(0, side.used) }.to_vec();
+                let bytes = unsafe { side.host.bytes_mut(0, side.used) }.to_vec();
                 side.used = 0;
                 Some((self.model.media.clone(), bytes))
             }
             _ => None,
         };
-        self.timings.announce +=
-            ranks.announce(py, op, Some(plan), feedback.is_some(), speculating, &[], vision)?;
+        self.timings.announce += ranks.announce(
+            py,
+            op,
+            Some(plan),
+            feedback.is_some(),
+            speculating,
+            &[],
+            vision,
+        )?;
         Ok(())
     }
 

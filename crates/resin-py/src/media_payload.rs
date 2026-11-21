@@ -593,11 +593,7 @@ impl DeepSeekV41Image {
             height,
             width,
             types,
-            digest: hash
-                .finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
+            digest: hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
         })
     }
 }
