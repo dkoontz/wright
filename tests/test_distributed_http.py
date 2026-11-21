@@ -103,6 +103,14 @@ class RankRunner:
             if 4 in plan.token_ids[start:end] and plan.context_lengths[row] == 0:
                 self.cancel_requests.add(int(plan.sequence_ids[row]))
         if 99 in plan.token_ids:
+            if self.case == "refusal":
+                # A real runner refuses a plan it cannot serve with
+                # NotImplementedError (`check_plan`, gaudi_ds41.rs:795-801). Both
+                # that type and RuntimeError become `ErrorKind::Rejected` at
+                # `PythonRunner::forward` (lib.rs:1228-1237), where only a
+                # `_resin_post_accept` mark makes a failure fatal. See
+                # tests/test_distributed_http_refusal.py.
+                raise NotImplementedError("injected remote forward refusal")
             raise RuntimeError("injected remote forward failure")
         replica = self.groups.topology.coordinates(self.groups.rank)[0]
         logits = torch.zeros(plan.num_sequences, 32)
@@ -133,6 +141,7 @@ def _serve_rank(rank, world_size, directory, port, case):
     runner = RankRunner(groups, directory, case)
     worker = DistributedWorker(runner, groups)
     engine = None
+    server = None
     error = None
     try:
         if not groups.is_driver:
@@ -267,6 +276,8 @@ def _serve_rank(rank, world_size, directory, port, case):
                     "calls": runner.calls,
                     "released": runner.released,
                     "engine_closed": None if engine is None else engine.closed,
+                    # A refusal test reads whether the coordinated frontend is still up.
+                    "running": None if server is None else server.running,
                 }
             )
         )

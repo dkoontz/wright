@@ -1293,6 +1293,19 @@ impl Engine {
         self.core.set_step_reports(true);
     }
 
+    /// Keep the refused step's requests for the HTTP session, so one bad request fails alone.
+    pub(crate) fn enable_step_failures(&mut self) {
+        self.core.set_step_failures(true);
+    }
+
+    /// The requests of the step the runner refused with the Engine intact, as the
+    /// core recorded them. An HTTP actor fails those clients and keeps stepping; an
+    /// empty drain means the failure was fatal and the exception must propagate.
+    /// [`Engine::enable_step_failures`] turns the recording on.
+    pub(crate) fn take_request_failures(&mut self) -> Vec<u64> {
+        self.core.take_step_failures()
+    }
+
     pub(crate) fn take_step_reports(&mut self) -> Vec<core::StepReport> {
         self.core.take_step_reports()
     }

@@ -126,6 +126,17 @@ def get_json(base, path):
         return json.load(response)
 
 
+def _post_status(base, body):
+    """The status of a POST, reading the whole response: 500 for an error response."""
+    try:
+        with post(base, body) as response:
+            response.read()
+            return response.status
+    except urllib.error.HTTPError as error:
+        error.read()
+        return error.code
+
+
 def test_models_lists_engine_limits_without_capabilities():
     with running_server(Runner(), engine_options={"context_length": 2048}) as served:
         models = get_json(served[4], "/v1/models")
@@ -273,17 +284,24 @@ def test_configured_intake_queue_rejects_overflow_then_drains_and_recovers():
 
 
 def test_actor_failure_stops_listener_and_propagates_from_serve():
+    # The post-accept class: the runner marks the failure (`_resin_post_accept`), the Engine
+    # quarantines the step's pages and poisons itself, and no request can be isolated from it.
+    # A refusal that leaves the Engine intact is the other class; see
+    # `test_a_refused_step_fails_only_its_own_requests_and_the_actor_survives`.
     class FailingRunner(Runner):
         def forward(self, plan):
             raise DistributedExecutionError("runner failed after updating state")
 
-    with running_server(FailingRunner()) as (
-        server,
-        engine,
-        thread,
-        errors,
-        base,
-        port,
+    with (
+        capturing_wright_logs(logging.WARNING) as captured,
+        running_server(FailingRunner()) as (
+            server,
+            engine,
+            thread,
+            errors,
+            base,
+            port,
+        ),
     ):
         with pytest.raises(urllib.error.HTTPError) as caught:
             post(base, request_body())
@@ -294,8 +312,199 @@ def test_actor_failure_stops_listener_and_propagates_from_serve():
         assert engine.poisoned
         assert len(errors) == 1
         assert "runner failed after updating state" in str(errors[0])
+        # The log says which of the two choices the actor made: exit loudly, isolate nothing.
+        assert any(
+            "isolating no request" in line for line in captured.lines()
+        ), captured.lines()
         with pytest.raises(OSError):
             socket.create_connection(("127.0.0.1", port), timeout=0.2)
+
+
+def test_a_refused_step_fails_only_its_own_requests_and_the_actor_survives():
+    # The retryable class raised from inside a step (a plan the runner will not serve: it
+    # promises that nothing changed). The Engine puts the step's rows back and stays healthy, so
+    # the actor fails that request alone and keeps its listener and its other clients.
+    class PlanRefusingRunner(Runner):
+        def __init__(self) -> None:
+            super().__init__()
+            self.refused = threading.Event()
+
+        def forward(self, plan):
+            for row in range(plan.num_sequences):
+                if plan.token_ids[plan.token_indptr[row]] == 9:
+                    self.refused.set()
+                    raise NotImplementedError("this runner has no vision tower")
+            return super().forward(plan)
+
+    class RefusingRecipe(Recipe):
+        def render(self, messages, *, tools=(), options=None):
+            if messages[0].content[0].text == "boom":
+                return RenderedPrompt([9])
+            return super().render(messages, tools=tools, options=options)
+
+    runner = PlanRefusingRunner()
+    with running_server(runner, RefusingRecipe()) as (
+        server,
+        engine,
+        thread,
+        errors,
+        base,
+        _port,
+    ):
+        with post(base, request_body("fast", max_tokens=1)) as response:
+            assert json.load(response)["choices"][0]["message"]["content"] == "ok"
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            post(base, request_body("boom"))
+        assert caught.value.code == 500
+        assert "no vision tower" in caught.value.read().decode()
+        assert runner.refused.wait(timeout=2)
+        # The actor, its listener and the Engine all outlive the refused step.
+        assert thread.is_alive()
+        assert server.running
+        assert not engine.poisoned
+        assert errors == []
+        with post(base, request_body("fast", max_tokens=1)) as response:
+            assert json.load(response)["choices"][0]["message"]["content"] == "ok"
+
+
+def test_a_refused_step_does_not_retry_the_refused_request_forever():
+    # The refused row goes back on the scheduler, so the actor must retire it: a step that runs
+    # it again would raise again, and the server would spin.
+    class AlwaysRefusingRunner(Runner):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts = 0
+
+        def forward(self, plan):
+            if plan.token_ids[plan.token_indptr[0]] == 9:
+                self.attempts += 1
+                raise NotImplementedError("refusing every time")
+            return super().forward(plan)
+
+    class RefusingRecipe(Recipe):
+        def render(self, messages, *, tools=(), options=None):
+            if messages[0].content[0].text == "boom":
+                return RenderedPrompt([9])
+            return super().render(messages, tools=tools, options=options)
+
+    runner = AlwaysRefusingRunner()
+    with running_server(runner, RefusingRecipe()) as (
+        _server,
+        engine,
+        thread,
+        _errors,
+        base,
+        _port,
+    ):
+        for _ in range(3):
+            with pytest.raises(urllib.error.HTTPError) as caught:
+                post(base, request_body("boom"))
+            assert caught.value.code == 500
+            caught.value.close()
+        # A refused row returns to the scheduler: the actor must retire it, or the
+        # next step refuses again and the server spins on the same request.
+        time.sleep(0.3)
+        assert runner.attempts == 3, "a refused request ran more than once per client"
+        assert thread.is_alive()
+        assert not engine.poisoned
+        with post(base, request_body("fast", max_tokens=1)) as response:
+            assert json.load(response)["choices"][0]["message"]["content"] == "ok"
+        assert runner.attempts == 3, "a later step ran the refused row again"
+
+
+def test_a_refused_step_leaves_a_running_request_streaming_to_its_client():
+    # Criterion 1's other half: one client is mid-generation when the runner refuses another
+    # client's step. The streaming client must finish, not die with the refused request.
+    class RefusingRunner(Runner):
+        def __init__(self) -> None:
+            super().__init__()
+            self.decoding = threading.Event()
+            self.refused = threading.Event()
+
+        def forward(self, plan):
+            for row in range(plan.num_sequences):
+                if 9 in plan.token_ids[: plan.token_indptr[plan.num_sequences]]:
+                    self.refused.set()
+                    raise NotImplementedError("this runner has no vision tower")
+            if plan.phase == BatchPhase.DECODE:
+                # the streaming request is decoding, one step at a time: the refused
+                # request posted now is admitted behind it
+                self.decoding.set()
+                time.sleep(0.001)
+            return super().forward(plan)
+
+    class RefusingRecipe(Recipe):
+        def __init__(self, gate):
+            self.gate = gate
+
+        def render(self, messages, *, tools=(), options=None):
+            if messages[0].content[0].text == "boom":
+                assert self.gate.wait(timeout=5), "the streaming request never started"
+                return RenderedPrompt([9])
+            return super().render(messages, tools=tools, options=options)
+
+    runner, gate = RefusingRunner(), threading.Event()
+    with running_server(runner, RefusingRecipe(gate)) as (
+        server,
+        engine,
+        thread,
+        errors,
+        base,
+        _port,
+    ):
+        results = []
+        streaming = threading.Thread(
+            target=lambda: results.append(
+                _post_status(base, request_body("fast", stream=True, max_tokens=400))
+            ),
+            daemon=True,
+        )
+        streaming.start()
+        assert runner.decoding.wait(timeout=5), "the streaming request never decoded"
+        refused = threading.Thread(
+            target=lambda: _post_status(base, request_body("boom")),
+            daemon=True,
+        )
+        refused.start()
+        gate.set()  # admit the refused request beside the one that is decoding
+        assert runner.refused.wait(timeout=5), "the refused request never reached forward"
+        refused.join(timeout=10)
+        streaming.join(timeout=20)
+        assert not streaming.is_alive()
+        assert results == [200], results
+        assert thread.is_alive()
+        assert server.running
+        assert not engine.poisoned
+        assert errors == []
+
+
+def test_an_isolated_step_failure_says_so_in_the_log():
+    class PlanRefusingRunner(Runner):
+        def forward(self, plan):
+            if plan.token_ids[plan.token_indptr[0]] == 9:
+                raise NotImplementedError("this runner has no vision tower")
+            return super().forward(plan)
+
+    class RefusingRecipe(Recipe):
+        def render(self, messages, *, tools=(), options=None):
+            if messages[0].content[0].text == "boom":
+                return RenderedPrompt([9])
+            return super().render(messages, tools=tools, options=options)
+
+    with (
+        capturing_wright_logs(logging.WARNING) as captured,
+        running_server(PlanRefusingRunner(), RefusingRecipe()) as served,
+    ):
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            post(served[4], request_body("boom"))
+        caught.value.close()
+        for _ in range(200):
+            if any("kept serving" in line for line in captured.lines()):
+                break
+            time.sleep(0.01)
+    assert any(
+        "isolated" in line and "kept serving" in line for line in captured.lines()
+    ), captured.lines()
 
 
 @pytest.mark.parametrize("stream", [False, True])

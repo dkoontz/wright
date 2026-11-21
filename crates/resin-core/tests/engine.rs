@@ -296,6 +296,60 @@ fn rejected_execution_restores_requests_and_releases_batch_access() {
 }
 
 #[test]
+fn a_refused_step_names_the_requests_it_restored_when_the_frontend_asks() {
+    let mut engine = engine(0, 8);
+    engine.set_step_failures(true);
+    let mut model = Model::default();
+    model
+        .outputs
+        .push_back(Err(Error::rejected("no state changed")));
+    let first = engine.submit(input(vec![1, 2], 1)).unwrap();
+    let second = engine.submit(input(vec![3, 4], 1)).unwrap();
+    assert_eq!(
+        engine.step(&mut model).unwrap_err().kind,
+        ErrorKind::Rejected
+    );
+    let refused = engine.take_step_failures();
+    assert_eq!(refused, vec![first.id(), second.id()]);
+    assert!(
+        engine.take_step_failures().is_empty(),
+        "a report is taken only once"
+    );
+
+    // A step that commits names nothing.
+    engine.step(&mut model).unwrap();
+    assert!(engine.take_step_failures().is_empty());
+
+    // A failure that quarantines the Engine names nothing either: the
+    // frontend cannot isolate a request from it, and must stop.
+    let third = engine.submit(input(vec![5, 6], 4)).unwrap();
+    let mut failing = Model {
+        release_fails: true,
+        ..Default::default()
+    };
+    while engine.step(&mut failing).is_ok() && engine.has_work() {}
+    assert!(engine.poisoned());
+    assert!(engine.take_step_failures().is_empty());
+    let _ = third;
+}
+
+#[test]
+fn a_refused_step_names_nothing_until_the_frontend_asks_for_reports() {
+    let mut engine = engine(0, 8);
+    let mut model = Model::default();
+    model
+        .outputs
+        .push_back(Err(Error::rejected("no state changed")));
+    engine.submit(input(vec![1, 2], 1)).unwrap();
+    assert_eq!(
+        engine.step(&mut model).unwrap_err().kind,
+        ErrorKind::Rejected
+    );
+    assert!(engine.take_step_failures().is_empty());
+    assert_eq!(engine.ready_request_count(), 1);
+}
+
+#[test]
 fn stop_tokens_are_request_local_and_empty_stops_generate_to_the_limit() {
     let mut engine = engine(0, 8);
     let mut model = Model::default();

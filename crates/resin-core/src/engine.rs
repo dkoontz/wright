@@ -569,6 +569,11 @@ pub struct EngineCore<P> {
     closed: bool,
     report_steps: bool,
     step_reports: Vec<StepReport>,
+    /// The requests of the newest step the runner refused without changing state.
+    /// A frontend with per-request clients drains these and fails only them.
+    /// See [`EngineCore::set_step_failures`].
+    report_step_failures: bool,
+    step_failures: Vec<u64>,
     committed_steps: u64,
 }
 
@@ -663,6 +668,8 @@ impl<P: Clone> EngineCore<P> {
             continuation: None,
             report_steps: false,
             step_reports: Vec::new(),
+            report_step_failures: false,
+            step_failures: Vec::new(),
             committed_steps: 0,
             quarantined: None,
             runner_config,
@@ -1123,6 +1130,7 @@ impl<P: Clone> EngineCore<P> {
     ) -> Result<Vec<E>> {
         self.raise_if_open()?;
         self.continuation = None;
+        self.step_failures.clear();
         let Some(mut batch) = self.in_flight.take() else {
             return Err(Error::internal("Engine has no in-flight step to complete"));
         };
@@ -1135,6 +1143,7 @@ impl<P: Clone> EngineCore<P> {
                     && !batch.rows.iter().any(|row| row.terminal) =>
             {
                 self.release_kv_access(batch.resources.take());
+                self.refuse_step(&batch.rows);
                 self.scheduler
                     .restore_rejected(batch.rows.into_iter().map(|row| row.request).collect());
                 return Err(error);
@@ -1363,6 +1372,7 @@ impl<P: Clone> EngineCore<P> {
         let Some(template) = self.continuation.take() else {
             return Err(Error::internal("Engine has no safe decode continuation"));
         };
+        self.step_failures.clear();
         let batch = self
             .in_flight
             .take()
@@ -1994,6 +2004,35 @@ impl<P: Clone> EngineCore<P> {
         std::mem::take(&mut self.step_reports)
     }
 
+    /// Keep the refused step's request IDs, so a frontend can fail the refused
+    /// requests and keep its Engine. Off by default: with no taker, a refused
+    /// step only returns `Err`, as before.
+    pub fn set_step_failures(&mut self, enabled: bool) {
+        self.report_step_failures = enabled;
+        if !enabled {
+            self.step_failures.clear();
+        }
+    }
+
+    /// The requests of the newest step the runner refused with the Engine
+    /// intact; empty when the newest step succeeded or its failure was fatal.
+    pub fn take_step_failures(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.step_failures)
+    }
+
+    /// The refused step's requests are back on the scheduler: record each one,
+    /// then return the refusal as before.
+    fn refuse_step(&mut self, rows: &[BatchRow<P>]) {
+        self.step_failures.clear();
+        if self.report_step_failures {
+            self.step_failures.extend(
+                rows.iter()
+                    .filter(|row| !row.terminal)
+                    .map(|row| row.request.id),
+            );
+        }
+    }
+
     fn report_step(
         &mut self,
         batch: &Batch<P>,
@@ -2440,12 +2479,14 @@ impl<P: Clone> EngineCore<P> {
     }
 
     fn poison(&mut self, stage: &str, error: &Error) {
+        self.step_failures.clear();
         if self.poisoned_error.is_none() {
             self.poisoned_error = Some(format!("{stage}: {error}"));
         }
     }
 
     pub fn poison_message(&mut self, message: impl Into<String>) {
+        self.step_failures.clear();
         if self.poisoned_error.is_none() {
             self.poisoned_error = Some(message.into());
         }

@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::Engine;
 use crate::http_session::Session;
+use crate::logging::HTTP;
 
 pub(crate) const MAX_ACTIVE_REQUESTS: usize = 128;
 pub(crate) const ADMISSIONS_PER_STEP: usize = 4;
@@ -851,7 +852,7 @@ fn engines_actor(
             continue;
         };
         let started = Instant::now();
-        let token_events = Python::attach(|py| {
+        let stepped = Python::attach(|py| {
             let mut engine = driven[index].engine.bind(py).borrow_mut();
             engine.step(py, None, true).map(|events| {
                 events
@@ -862,13 +863,36 @@ fn engines_actor(
                     })
                     .collect::<Vec<_>>()
             })
-        })
-        .map_err(|error| {
-            format_python_error(
-                &format!("engine step of {} failed", driven[index].model),
-                error,
-            )
-        })?;
+        });
+        let token_events = match stepped {
+            Ok(events) => events,
+            Err(error) => {
+                // A runner can refuse a step and promise that nothing changed. The Engine then
+                // puts its exact cohort back, stays healthy, and names the requests it put back:
+                // fail those clients alone and keep serving. Any other failure leaves the Engine
+                // poisoned or its resources quarantined, which no other client's request can be
+                // isolated from, so this actor stops and the listener stops with it.
+                let message = format_python_error(
+                    &format!("engine step of {} failed", driven[index].model),
+                    error,
+                );
+                let (refused, ended) = driven[index].session.fail_refused_requests(&message)?;
+                share.charge(index, started.elapsed().as_secs_f64());
+                if refused == 0 {
+                    log::error!(
+                        target: HTTP,
+                        "{message}: isolating no request, ending the actor and stopping the server",
+                    );
+                    return Err(format!("{message}: isolating no request, ending the actor"));
+                }
+                log::error!(
+                    target: HTTP,
+                    "{message}: isolated the {ended} request(s) of the refused step and kept serving",
+                );
+                driven[index].deferred = true;
+                continue;
+            }
+        };
         share.charge(index, started.elapsed().as_secs_f64());
         for (other, model) in driven.iter_mut().enumerate() {
             if other != index {

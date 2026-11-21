@@ -503,6 +503,9 @@ impl Session {
             ));
         }
         state.enable_step_reports();
+        // A runner that refuses a step names its requests to this session, so the HTTP actor can
+        // fail them alone instead of ending the server (story 14).
+        state.enable_step_failures();
         drop(state);
         let vocabulary = Vocabulary::from_recipe(py, &recipe)?;
         let stop_token_ids = if let Ok(native) = recipe.bind(py).cast::<NativeRecipe>() {
@@ -586,6 +589,57 @@ impl Session {
     }
     pub fn cancel_disconnected(&mut self) -> Result<(), String> {
         cancel_disconnected(&self.engine, &mut self.active)
+    }
+    /// End the requests of the step the runner just refused with the Engine intact: each gets a
+    /// terminal error, and its Engine row (which the Engine put back on the scheduler) is
+    /// cancelled so that the next step does not run it again. Requests of other steps and other
+    /// clients are untouched. Returns the requests the Engine refused, and how many of them this
+    /// session ended.
+    pub fn fail_refused_requests(&mut self, message: &str) -> Result<(usize, usize), String> {
+        let refused =
+            Python::attach(|py| self.engine.bind(py).borrow_mut().take_request_failures());
+        let mut ended = 0;
+        for request_id in &refused {
+            let Some(request) = self.active.remove(request_id) else {
+                // This session never admitted the row, so its client is gone and
+                // `cancel_disconnected` has already retired it.
+                continue;
+            };
+            ended += 1;
+            log::warn!(
+                target: HTTP,
+                "{}: failed after {} tokens: {message}",
+                request.log_id,
+                request.output_tokens
+            );
+            let _ = request.events.try_send(GenerationEvent::Error {
+                message: message.to_owned(),
+            });
+            // The client has its terminal event, so a lease that cannot be retired because the
+            // Engine is closing must not end the actor. A cancel that poisons the Engine (its
+            // `release` raised) is fatal, and the next step reports it and ends the actor.
+            let retired = Python::attach(|py| {
+                let engine = self.engine.bind(py);
+                let result = engine
+                    .borrow_mut()
+                    .cancel(py, request.lease.bind(py).borrow());
+                (result, engine.borrow().poisoned())
+            });
+            if let Err(error) = retired.0 {
+                let message = format_python_error("", error)
+                    .trim_start_matches(": ")
+                    .to_owned();
+                log::warn!(
+                    target: HTTP,
+                    "{}: refusing its request could not retire its lease: {message}",
+                    request.log_id
+                );
+                if retired.1 {
+                    return Err(message);
+                }
+            }
+        }
+        Ok((refused.len(), ended))
     }
     pub fn process(&mut self, tokens: Vec<TokenEvent>) -> Result<(), String> {
         let reports = Python::attach(|py| self.engine.bind(py).borrow_mut().take_step_reports());
