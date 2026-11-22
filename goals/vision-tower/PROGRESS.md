@@ -2,6 +2,82 @@
 
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
+
+## 2026-11-22 — Story 15 merged after review; all 15 stories done (coordinator)
+
+The coordinator merged worker 29's diff byte for byte (19 files + 2 new). The review read every
+hunk, and the design holds up: the vote table is composed identically on every rank because a gate
+is one synchronous collective over the domain; the driver decides from its own step, never from
+another driver's report; a refused step sends no `finish`, which a follower would read as poison;
+and the mailbox drain in the `finally` means a step that never started cannot carry an older
+step's IDs into a later exception. Two fixes on top of the merge: the socket follower's
+`finished` docstring claimed it "returns no failure" when `_reply` returns its own local verdict
+(the surrounding safety argument was already right, so only the sentence changed), and
+`docs/distributed.md` said "replica" at two points where the gate is domain-wide.
+
+A ledger check worth recording: this branch changes 91 upstream Resin files, and MODIFICATIONS.md
+lists them all. The check needs the real baseline — Resin at `2638d85`, fetched to /tmp — because
+comparing against `953a08b` alone mislabels Wright-authored files (`step_transport.py`,
+`gaudi_ds41.rs`, `resin-gaudi/`, `models/gaudi/`) as upstream. Verified with blob hashes both
+ways.
+
+Story 14's first criterion is now checked: the coordinated layout measures isolated behavior in
+`tests/test_distributed_http_refusal.py`, so both serving paths are proven. What waits for a card
+session, recorded in story 15: one refusal through a real Gaudi report path (`SynapseError`,
+`gaudi_exec::post_accept`), where the class-marked fault path matters most.
+
+All 15 stories are done. Open threads outside the stories: the image size cap nobody owns, and
+`scripts/normalize_stubs.py` refusing the Linux stub.
+
+## 2026-11-22 — Story 15: the step gate votes, in the tree, verified on Linux (worker 29)
+
+The coordinated 8-card path now isolates a refusal. A step gate's failure carries a *vote*: each
+rank reports its failure text, whether it ran any of the step's rows, and whether its own runner
+said it may have changed state. A step is a refusal only when every rank of its domain declined the
+plan with a plain `ValueError`/`NotImplementedError` and no rank cast a fault. One function decides
+it, `resin/backend/step_transport.py::all_ranks_refused`, and both step transports call it, so a
+step has one verdict whichever transport a deployment chose. Design and the two holes the extra
+bits close: `reports/story15-design.md`.
+
+Each driver then decides from its own step, in the gate's own collective — no driver waits for
+another driver's vote. Story 15's first draft did wait, and a driver whose peers had no step of
+their own to run with hung at that wait; the idle-vote bit is what made waiting unnecessary.
+`DistributedEngine.step` raises `StepRefused` with the request IDs its Engine restored; the serving
+loop fails exactly those and votes no error, so a driver whose step really failed still closes
+everyone. A refused step sends no `finish`, which a follower would read as a poison.
+
+Found on the way: the coordinated path never drained the Engine's refused-request record at all —
+only the Rust HTTP session turned it on. `DistributedEngine` now turns it on and drains it in a
+`finally`, so a step that never started cannot carry an older step's IDs into a later exception.
+
+Verification (typhon, `~/s15-verify`, tree of commit `6bf02c1` plus this change; no card touched,
+the live 8-card service untouched):
+
+| Check | Result |
+| --- | --- |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| `cargo test --locked --workspace` | 29 suites pass, 0 failures |
+| `cargo fmt --all --check` | clean |
+| the five distributed/step suites, twice | 88 passed, twice |
+| the full hardware-free list, once | 1345 passed, 12 skipped, 1 pre-existing env failure |
+| `ruff check .` | clean |
+| `ty check` | 11 diagnostics, the same 11 at the base commit |
+
+The one failure, `test_purge_typhon_deploy_script.py::test_purge_renames_and_recreates_cache`,
+fails identically at `6bf02c1` on the same host: the script refuses to purge while a wright server
+runs, and one is running. It is an environment fact, not a regression.
+
+Evidence: `tests/test_step_refusal.py` (the rule, new), `tests/test_distributed_http_refusal.py`
+(both acceptance criteria, real Gloo ranks, `attn_dp=2`), a `step_refusal` case added to the 8-rank
+`test_real_tp_cp_ep_and_attn_dp_processes`, and two transport tests that the Gloo vote record and
+the socket frame carry the same two bits.
+
+Left for a card session, since no card was touched here: the same refusal on a real Gaudi build
+(`check_plan`, `gaudi_ds41.rs`), where the report path runs through `SynapseError` and
+`gaudi_exec::post_accept` rather than a bare `ValueError`.
+
+The coordinator merged the worktree diff byte for byte (commits below this entry).
+
 ## 2026-11-20 — Story 14 verified on Linux; the 8-card gap is now story 15 (coordinator)
 
 Worker 28 (ctx_1b16c63de1e7) finished the Linux verification of story 14. Its result stands:

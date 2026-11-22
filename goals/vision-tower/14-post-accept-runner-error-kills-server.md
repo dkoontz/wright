@@ -32,17 +32,15 @@ serve, a device error mid-step) still takes the server down.
 
 ## Acceptance criteria
 
-- [ ] Given a plan that makes the runner raise from `forward`, when I POST it, then that
+- [x] Given a plan that makes the runner raise from `forward`, when I POST it, then that
       request gets an error response (any 4xx/5xx), the server stays up, and other
-      in-flight and later requests complete. Measured 2026-11-20, hardware-free, on the local
-      Engines actor, and confirmed on a Linux host: a `NotImplementedError` from `forward` gives
-      the refusing client a 500, the actor, its listener, and a second streaming client all
-      survive, and later requests complete (`tests/test_http_lifecycle.py`, 4 new tests; 28
-      passed there, run twice). NOT true on the 8-card layout: `tests/
-      test_distributed_http_refusal.py` measures 500 then ConnectionRefused with
-      `server.running` False on the root rank — the refusal still ends that server, and
-      `15-refusal-ends-the-8-card-server.md` owns the rest. Keep this box unchecked until
-      story 15 lands or the layout is proven otherwise.
+      in-flight and later requests complete. Measured 2026-11-20 on the local Engines actor
+      (4 tests in `tests/test_http_lifecycle.py`, run twice on Linux), and 2026-11-22 on the
+      coordinated 8-card layout through story 15 (`tests/test_distributed_http_refusal.py`, real
+      Gloo ranks, `attn_dp=2`). A card session should repeat the refusal once on a real Gaudi
+      build, where the report path runs through `SynapseError` and `gaudi_exec::post_accept`
+      rather than a bare Python `ValueError`; `15-refusal-ends-the-8-card-server.md` keeps that
+      note.
 - [x] Given a hardware or device error inside a step, when it happens, then the server
       either exits loudly on purpose or isolates the failure; the log says which. Left loud on
       purpose, and now named in the log: an unmarked, post-accept, or poisoned failure ends the
@@ -62,14 +60,15 @@ serve, a device error mid-step) still takes the server down.
 - Related but separate: the map report `reports/story-validation-map.md`, "The one
   finding that changes the plan", and story 04's fix report.
 
-## Result (partly done, 2026-11-20)
+## Result (done, 2026-11-22)
 
 A runner refusal that leaves the Engine intact is now reported as a value, not an exception type:
 `EngineCore` keeps the refused step's request IDs in a `step_failures` mailbox, the HTTP actor
 drains it, fails those clients with a 500, and keeps stepping. A failure that poisons the Engine
 or quarantines its resources still ends the actor, now with a log line that names the choice.
 
-Two things stay open on purpose. A refusal fails every request in its step's batch, not just the
-offender; the Engine has no retry-cohort-minus-one policy, and a deterministic raiser would
-otherwise refuse forever. And the 8-card server does not run the actor this story fixed. That path
-is now `15-refusal-ends-the-8-card-server.md`.
+Story 15 (done 2026-11-22) extended the fix to the coordinated 8-card layout, where the step gate
+now votes the refusal across the ranks; `15-refusal-ends-the-8-card-server.md` and
+`reports/story15-design.md` cover it. One consequence stays by design: a refusal fails every
+request in its step's batch, not just the offender; the Engine has no retry-cohort-minus-one
+policy, and a deterministic raiser would otherwise refuse forever.

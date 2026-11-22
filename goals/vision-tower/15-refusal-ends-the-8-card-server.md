@@ -34,13 +34,32 @@ is worse than a clean shutdown. The fix has to carry the distinction across the 
 
 ## Acceptance criteria
 
-- [ ] Given a plan the runner refuses from `forward` on an 8-card attention-DP server, when a
+- [x] Given a plan the runner refuses from `forward` on an 8-card attention-DP server, when a
       client POSTs it, then that request gets a 4xx or 5xx, the server keeps listening, an
       in-flight second client completes, and a later request succeeds.
-- [ ] A step failure that is not a refusal (a device fault, a post-accept error) still closes the
+      (`tests/test_distributed_http_refusal.py::test_a_refused_step_fails_only_its_own_requests_on_the_coordinated_server`)
+- [x] A step failure that is not a refusal (a device fault, a post-accept error) still closes the
       group on every rank, and the log says so.
-- [ ] A hardware-free test with real Gloo ranks proves both, the way
-      `tests/test_distributed_http.py` does.
+      (`tests/test_distributed_http_refusal.py::test_a_step_one_rank_refused_while_another_faulted_still_closes_the_group`,
+      plus `fatal` in `tests/test_distributed_http.py`)
+- [x] A hardware-free test with real Gloo ranks proves both, the way
+      `tests/test_distributed_http.py` does. The vote itself — the rule the two transports share —
+      has its own suite, `tests/test_step_refusal.py`.
+
+## What was built
+
+Design: `reports/story15-design.md`. Short version: a step gate's failure now carries a *vote* as
+well as text. Each rank reports its failure, whether it ran any of the step's rows, and whether its
+own runner said it may have changed state. The step is a refusal only when every rank of its
+domain declined the plan (`ValueError` / `NotImplementedError`, the rule `gaudi_ranks.rs` already
+used) and no rank cast a fault. Each driver then isolates the requests its own Engine restored and
+keeps serving; a fault anywhere still closes the group.
+
+Done hardware-free. One check waits for a card session, since no card was touched: the same
+refusal on a real Gaudi build, where the report path runs through `SynapseError` and
+`gaudi_exec::post_accept` rather than a bare Python `ValueError` (boot the text-only ds41 preset
+at `-np 8`, POST one image request, expect a 500, the "refused by every rank" log line, and text
+still served). The temporary `..._for_now` test and `check_plan`'s old note are gone.
 
 ## Notes for whoever picks this up
 
