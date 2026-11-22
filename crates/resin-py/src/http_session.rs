@@ -590,16 +590,14 @@ impl Session {
     pub fn cancel_disconnected(&mut self) -> Result<(), String> {
         cancel_disconnected(&self.engine, &mut self.active)
     }
-    /// End the requests of the step the runner just refused with the Engine intact: each gets a
-    /// terminal error, and its Engine row (which the Engine put back on the scheduler) is
-    /// cancelled so that the next step does not run it again. Requests of other steps and other
-    /// clients are untouched. Returns the requests the Engine refused, and how many of them this
-    /// session ended.
-    pub fn fail_refused_requests(&mut self, message: &str) -> Result<(usize, usize), String> {
-        let refused =
-            Python::attach(|py| self.engine.bind(py).borrow_mut().take_request_failures());
+    /// Fail the requests named by `refused` (engine request IDs) with a terminal error, and
+    /// cancel each one's Engine lease: the Engine put those rows back on its scheduler when its
+    /// runner refused the step, and a row this session did not retire would be dispatched, and
+    /// refuse, again forever. Requests of other steps and other clients are untouched. Returns
+    /// how many of the named requests this session had to end.
+    pub fn fail_requests(&mut self, refused: &[u64], message: &str) -> Result<usize, String> {
         let mut ended = 0;
-        for request_id in &refused {
+        for request_id in refused {
             let Some(request) = self.active.remove(request_id) else {
                 // This session never admitted the row, so its client is gone and
                 // `cancel_disconnected` has already retired it.
@@ -639,6 +637,15 @@ impl Session {
                 }
             }
         }
+        Ok(ended)
+    }
+    /// End the requests of the step the runner just refused with the Engine intact, as
+    /// [`Session::fail_requests`], for the IDs the Engine itself recorded. Returns the requests
+    /// the Engine refused, and how many of them this session ended.
+    pub fn fail_refused_requests(&mut self, message: &str) -> Result<(usize, usize), String> {
+        let refused =
+            Python::attach(|py| self.engine.bind(py).borrow_mut().take_refused_requests());
+        let ended = self.fail_requests(&refused, message)?;
         Ok((refused.len(), ended))
     }
     pub fn process(&mut self, tokens: Vec<TokenEvent>) -> Result<(), String> {
@@ -1244,6 +1251,15 @@ impl SessionCore {
         Ok(())
     }
 
+    /// See [`Session::fail_requests`]: the requests go in the collected output of `process`.
+    pub(crate) fn fail_requests(
+        &mut self,
+        refused: &[u64],
+        message: &str,
+    ) -> Result<usize, String> {
+        self.session.fail_requests(refused, message)
+    }
+
     pub(crate) fn active_count(&self) -> usize {
         self.session.active_count()
     }
@@ -1303,6 +1319,15 @@ impl NativeHttpSession {
             .map(|event| event.bind(py).borrow().clone())
             .collect();
         self.core().process(events).map_err(PyRuntimeError::new_err)
+    }
+    /// Give each of these engine request IDs a terminal error, and retire its lease. A
+    /// coordinated driver calls this for the requests its Engine put back after every rank
+    /// refused the step, so that the batch fails alone and the server keeps serving. Returns how
+    /// many of them this session had to end. See `Session::fail_requests`.
+    fn fail_requests(&self, ids: Vec<u64>, message: &str) -> PyResult<usize> {
+        self.core()
+            .fail_requests(&ids, message)
+            .map_err(PyRuntimeError::new_err)
     }
     fn close(&self) -> PyResult<()> {
         self.core().close()

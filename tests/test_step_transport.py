@@ -26,8 +26,12 @@ from resin.backend.distributed import (
     DistributedEngine,
     DistributedWorker,
 )
-from resin.backend.socket_transport import SocketStepTransport
-from resin.backend.step_transport import GlooStepTransport, create_step_transport
+from resin.backend.socket_transport import _ACCEPTED, SocketStepTransport
+from resin.backend.step_transport import (
+    GlooStepTransport,
+    RankReport,
+    create_step_transport,
+)
 from resin.backend.topology import ParallelGroups
 
 pytestmark = [
@@ -407,11 +411,75 @@ def test_a_command_in_place_of_go_fails_the_step_and_comes_next(tmp_path):
     assert follower.receive()["operation"] == "forward"
     # The driver ends the step before GO, as DistributedEngine does after a failure.
     driver.finish("rank 0: injected")
-    assert "stopped step 1 before it began" in follower.prepared(1, None)
+    assert "stopped step 1 before it began" in follower.prepared(1, RankReport(1))
     command = follower.receive()
     assert (command["operation"], command["error"]) == ("finish", "rank 0: injected")
     driver.send({"operation": "close", "error": "rank 0: injected"})
     assert follower.receive()["operation"] == "close"
+
+
+def test_a_gloo_report_carries_the_same_two_votes():
+    # The Gloo gate puts the rank's two bits in its fixed vote record, so both transports feed the
+    # classifier the same vote for the same step — which is what makes one step have one verdict
+    # whichever transport a deployment chose.
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    class Gather:
+        """The control-plane gather of the rank that asks, answering with a peer's vote."""
+
+        def __init__(self, peer_record, peer_error):
+            self.record, self.error = tuple(peer_record), peer_error
+
+        def gather(self, group, operation, values=(), *, error=None):
+            # Record 0 is the rank that asked, record 1 the peer this rank gathered from.
+            return [tuple(values), self.record], [error, self.error]
+
+    transport = GlooStepTransport.__new__(
+        GlooStepTransport
+    )  # no collectives: the gate only votes
+    transport.groups = cast(Any, SimpleNamespace(domain=SimpleNamespace(ranks=(0, 1))))
+    refusal = "NotImplementedError: this build has no vision tower"
+
+    def verdict(peer_record, peer_error):
+        transport._control = cast(Any, Gather(peer_record, peer_error))
+        failure = transport.finished(1, RankReport(0, refusal, idle=False))
+        assert failure is not None
+        return failure.refused
+
+    assert verdict((0, 0), refusal)  # the peer refused the plan too
+    assert not verdict((0, 1), refusal)  # ... and said it accepted a row first
+    assert verdict((1, 0), None)  # the peer ran no rows of the step
+
+
+def test_a_socket_report_carries_its_text_and_its_two_votes(tmp_path):
+    # A follower's frame holds two bytes of vote before its text, and the driver's verdict reads
+    # them: a rank whose own runner accepted a request votes the step fatal whatever its report
+    # said, and one that ran none of the rows votes refused. The Gloo transport carries the same
+    # two bits in its vote record, and `tests/test_step_refusal.py` is the rule they feed.
+    driver, follower = _pair(tmp_path)
+    driver.send(
+        {"operation": "forward", "step_id": 1, "phase": "decode", "sizes": ((1, 1),)}
+    )
+    assert follower.receive()["operation"] == "forward"
+    refusal = "NotImplementedError: this build has no vision tower"
+
+    def verdict(follower_report):
+        follower._reply(_ACCEPTED, follower_report, "ACCEPTED of step 1")
+        failure = driver._collect(
+            _ACCEPTED, RankReport(0, refusal, idle=False), "ACCEPTED of step 1"
+        )
+        assert failure is not None
+        return failure.refused
+
+    assert verdict(RankReport(1, refusal, idle=False))
+    assert not verdict(RankReport(1, refusal, idle=False, fault=True))
+    assert verdict(
+        RankReport(1, None, idle=True)
+    )  # the follower ran no rows of the step
+    assert not verdict(
+        RankReport(1, None, idle=False)
+    )  # ... the follower served the plan
 
 
 def test_a_failed_send_closes_the_channel(tmp_path):

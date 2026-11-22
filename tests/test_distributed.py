@@ -30,8 +30,13 @@ from resin.backend.distributed import (
     DistributedEngine,
     DistributedExecutionError,
     DistributedWorker,
+    StepRefused,
 )
-from resin.backend.step_transport import GlooStepTransport
+from resin.backend.step_transport import (
+    GlooStepTransport,
+    RankReport,
+    StepFailure,
+)
 from resin.backend.topology import ParallelGroups, ParallelismCapabilities
 
 
@@ -147,6 +152,11 @@ class CollectiveRunner:
         )
         if self.case == "forward_failure" and groups.rank == 1:
             raise RuntimeError("injected forward failure")
+        if self.case == "step_refusal":
+            # Every rank declines the same plan, the way `check_plan` (gaudi_ds41.rs) refuses an
+            # image plan a text-only build cannot run. `tests/test_step_refusal.py` is the rule
+            # that turns these reports into one verdict.
+            raise ValueError("injected refusal of a plan this build cannot run")
         if plan is None:
             return None
         expected = [
@@ -311,6 +321,38 @@ def _shared_experts_case(groups):
     return runner.calls
 
 
+def _refusal_case(groups):
+    """A step every rank of the domain refuses: the requests fail, the ranks and the Engines stay.
+
+    Attention DP 2, so one replica owns the request and the other joins the step with no rows of
+    its own. Both drivers raise `StepRefused` — the one whose Engine restored a request, and the
+    idle one, which restores and isolates nothing and must not close while its peer keeps serving.
+    """
+
+    runner = CollectiveRunner(groups, "step_refusal")
+    worker = DistributedWorker(runner, groups)
+    if not groups.is_driver:
+        worker.serve()
+        return {"refused": None, "poisoned": None, "failure": None}
+    engine = DistributedEngine(worker)
+    replica = groups.topology.coordinates(groups.rank)[0]
+    if replica == 0:
+        engine.submit([7], sampling_params=SamplingParams(max_output_tokens=1))
+    record = {"refused": [], "poisoned": engine.poisoned, "failure": None}
+    assert engine.has_work(), (
+        "both replicas must take part in the step of the one that has work"
+    )
+    try:
+        engine.step()
+    except StepRefused as step:
+        record["refused"] = sorted(step.refused_requests)
+    except DistributedExecutionError as failure:
+        record["failure"] = str(failure)
+    record["poisoned"] = engine.poisoned
+    engine.close()
+    return record
+
+
 def _tensor_only_case(groups, transport=None):
     class ForwardOnly:
         calls = 0
@@ -424,6 +466,8 @@ def _distributed_process(rank, world_size, rendezvous, directory):
         ):
             records[case] = _run_case(groups, case)
             dist.barrier()
+        records["step_refusal"] = _refusal_case(groups)
+        dist.barrier()
     finally:
         groups.close()
     shared = ParallelGroups.create(
@@ -521,6 +565,21 @@ def test_real_tp_cp_ep_and_attn_dp_processes(tmp_path):
             == records[replica[0]]["normal"]["released"]
             for rank in replica
         )
+    # A step every rank refused: the ranks kept their cohorts, no Engine poisoned, and only the
+    # driver whose replica owned the request had a request to isolate. A follower whose rank
+    # raised an unmarked failure would have left `serve` and written no record at all.
+    refusals = [record["step_refusal"] for record in records]
+    assert all(item["failure"] is None and not item["poisoned"] for item in refusals), (
+        refusals
+    )
+    # Only the two drivers decide anything. Replica 0 (ranks 0-3) owned the request and isolated
+    # it; replica 1 (ranks 4-7) joined the step with none and isolated nothing. The followers
+    # voted through the gate and decided nothing of their own.
+    assert refusals[0]["refused"] == [1] and refusals[4]["refused"] == [], refusals
+    assert [item["refused"] for item in refusals if item["refused"] is not None] == [
+        [1],
+        [],
+    ]
     assert all(not record["preflight_failure"]["calls"] for record in records)
     assert all(not record["prepare_failure"]["calls"] for record in records)
     assert records[0]["forward_failure"]["local_poisoned"]
@@ -656,7 +715,7 @@ def test_control_failure_after_model_work_keeps_the_accepted_batch():
     )
 
     class FailingCompletion(GlooStepTransport):
-        def finished(self, step_id, error):
+        def finished(self, step_id: int, report: RankReport) -> StepFailure | None:
             # The completion gate after model.forward returned.
             raise RuntimeError("injected transport completion failure")
 
@@ -680,9 +739,9 @@ def test_ctrl_c_in_a_step_fails_the_step_on_every_rank_and_stops_as_ctrl_c():
     seen = []
 
     class Recording(GlooStepTransport):
-        def finished(self, step_id, error):
-            seen.append(error)
-            return super().finished(step_id, error)
+        def finished(self, step_id, report):
+            seen.append(report.text)
+            return super().finished(step_id, report)
 
     def interrupted(plan):
         raise KeyboardInterrupt

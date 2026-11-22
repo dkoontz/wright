@@ -694,6 +694,15 @@ class Engine:
         media: "MediaInput | None" = None,
         prompt_target_logprobs: Sequence[Sequence[int]] | None = None,
     ) -> RequestLease: ...
+    def track_request_failures(self, /) -> None: ...
+    def take_request_failures(self, /) -> list[int]:
+        """
+        The requests of the newest step this Engine's runner refused with the Engine intact, as
+        the core recorded them; empty when the newest step succeeded or its failure was fatal.
+        An HTTP actor fails those clients and keeps stepping; an empty drain means the failure
+        was fatal and the exception must propagate. A coordinated driver's `step` drains this
+        after a refusal every rank voted, to name the requests it isolated for its HTTP session.
+        """
 
 @final
 class EngineMetrics:
@@ -1865,6 +1874,13 @@ class _HttpSession:
     def admit(self, /, ingress: _HttpIngress, *, rank: int = 0) -> None: ...
     def cancel(self, /, ids: Sequence[str]) -> None: ...
     def close(self, /) -> None: ...
+    def fail_requests(self, /, ids: Sequence[int], message: str) -> int:
+        """
+        Give each of these engine request IDs a terminal error, and retire its lease. A
+        coordinated driver calls this for the requests its Engine put back after every rank
+        refused the step, so that the batch fails alone and the server keeps serving. Returns how
+        many of them this session had to end. See `Session::fail_requests`.
+        """
     def process(self, /, events: Sequence[TokenEvent]) -> _HttpEvents: ...
 
 @final
@@ -1921,7 +1937,9 @@ class _NativeResponseParser(FinalizingResponseParser):
     def finish(self, /, reason: 'Literal["stop", "length"]') -> list[ParserEvent]: ...
 
 def set_log_sink(
-    prefix: str | None = None, colors: bool = False, path: str | os.PathLike[str] | None = None
+    prefix: str | None = None,
+    colors: bool = False,
+    path: str | os.PathLike[str] | None = None,
 ) -> None:
     """
     Write native lines without Python, as the server's handlers do: `prefix` before each message

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from resin._resin import (
@@ -10,12 +11,14 @@ from resin._resin import (
     _HttpSession,
     _runner_metrics_prometheus_protobuf,
 )
-from resin.backend.distributed import DistributedExecutionError
+from resin.backend.distributed import DistributedExecutionError, StepRefused
 from resin.server.transport import HttpTransport
 
 if TYPE_CHECKING:
     from resin.backend.distributed import DistributedEngine
     from resin.recipe import Recipe
+
+logger = logging.getLogger(__name__)
 
 
 class DistributedHttpCoordinator:
@@ -144,9 +147,21 @@ class DistributedHttpCoordinator:
 
         events = []
         error = None
+        refused: list[int] = []
+        refusal = ""
         try:
             if self.engine.has_work():
                 events = self.engine.step()
+        except StepRefused as step:
+            # Every rank of the step refused it, so this driver isolated the requests its own
+            # Engine restored and keeps serving. It votes no error, so a driver whose step failed
+            # still closes everyone, and the requests named below get their terminal events. A
+            # step that only some ranks refused is not this class and still closes the group.
+            refused, refusal = step.refused_requests, str(step)
+            logger.error(
+                f"step refused by every rank of its domain: driver {self.rank} "
+                f"isolated {len(refused)} request(s) and keeps serving"
+            )
         except BaseException as exc:
             error = str(exc)
         failure = self._vote("step", error)
@@ -156,6 +171,12 @@ class DistributedHttpCoordinator:
         packet, payload, error = None, b"", None
         try:
             assert self.session is not None
+            if refused:
+                # Each driver fails the requests its own Engine restored, so the gather below
+                # carries one terminal 500 per refused request, whichever replica held it.
+                self.session.fail_requests(
+                    refused, f"the runner refused this request: {refusal}"
+                )
             packet = self.session.process(events)
             assert ingress is not None
             if ingress.collect_metrics:

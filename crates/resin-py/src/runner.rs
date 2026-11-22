@@ -200,6 +200,18 @@ pub(super) fn optional_runner_callable(
     }
 }
 
+/// Whether `error` may have changed persistent state after the Engine accepted the step.
+///
+/// A runner class marks that with the `_resin_post_accept` attribute: a step that may have
+/// changed state is fatal, and the Engine quarantines the batch instead of restoring it. A
+/// failure with no mark promises that nothing changed, which is what lets the Engine restore
+/// the exact cohort and stay healthy.
+///
+/// A coordinated (multi-rank) step gets its verdict from the gate vote that every rank of its
+/// cohort casts, and `resin.backend.distributed` re-raises that verdict as the error arriving
+/// here. It states the verdict with the instance marks `_resin_step_refused` and
+/// `_resin_post_accept` set as a pair, so Python decides the precedence; the reader below acts on
+/// what Python concluded and never re-decides the vote.
 pub(super) fn runner_error_is_post_accept(py: Python<'_>, error: &PyErr) -> bool {
     match error.value(py).getattr("_resin_post_accept") {
         Ok(marker) => marker.is(PyBool::new(py, true)),
@@ -207,6 +219,24 @@ pub(super) fn runner_error_is_post_accept(py: Python<'_>, error: &PyErr) -> bool
         // Failure to inspect an explicitly raised exception cannot justify
         // returning native resources to allocators which may still be in use.
         Err(_) => true,
+    }
+}
+
+/// Whether the failure of a coordinated (multi-rank) step was voted a refusal by every rank.
+///
+/// `resin.backend.step_transport.all_ranks_refused` states the contract a refusal claims: no
+/// rank's runner changed any state, every rank reached the verdict from the same plan, and each
+/// rank's Engine restored its own cohort. `resin.backend.distributed` sets the mark only after
+/// that vote, and clears `_resin_post_accept` in the same breath, so the marks never disagree. A
+/// step whose vote was not unanimous, or that any rank reported as a post-accept failure, keeps
+/// `_resin_post_accept` and stays fatal.
+pub(super) fn runner_error_is_step_refusal(py: Python<'_>, error: &PyErr) -> bool {
+    match error.value(py).getattr("_resin_step_refused") {
+        Ok(marker) => marker.is(PyBool::new(py, true)),
+        Err(marker_error) if marker_error.is_instance_of::<PyAttributeError>(py) => false,
+        // As in `runner_error_is_post_accept`: an exception this code cannot inspect is not
+        // evidence that nothing changed, so it does not earn a restored cohort.
+        Err(_) => false,
     }
 }
 

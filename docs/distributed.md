@@ -153,7 +153,11 @@ drivers stepping together.
    [logprob columns](logprobs.md). Eligible decode steps can enqueue the next
    continuation before collecting the previous completion.
 6. Drivers exchange commit status before returning events. A failure permanently
-   poisons every native Engine in the domain and stops further execution.
+   poisons every native Engine in the domain and stops further execution, except
+   a step every rank of the domain refused: the ranks voted that no runner
+   changed any state, so each Engine keeps its restored cohort, that step's
+   requests fail alone, and the server keeps serving. See
+   [step failures](#step-failures).
 
 Applications retain the same `step()` API. The Engine owns pending plans and
 cache leases during overlap; workers retain per-rank completions and drain them
@@ -268,6 +272,25 @@ TP-only runtimes can implement ordinary `forward(plan)` whenever
 `cp=ep=attn_dp=1`, including attention replication greater than one. They use
 the same `DistributedWorker` and `DistributedEngine` lifecycle; the runtime
 owns weight preparation and communication across its groups.
+
+## Step failures
+
+A step gate's failure carries a vote as well as text. Every rank of the step's
+domain reports its failure, whether it ran any of the step's rows, and whether its
+own runner said it may have changed state
+(`resin/backend/step_transport.py::RankReport`). The step is a refusal, and not a
+fault, only when every rank declined the plan with a plain `ValueError` or
+`NotImplementedError` — the rule the native rank gate already applied — and no rank
+cast a fault. A refusal changes nothing anywhere, so each rank's Engine keeps the
+cohort it restored, that step's requests fail on their own, and the server keeps
+listening. A step only some ranks refused, a device fault, and any failure marked
+`_resin_post_accept` remain fatal on every rank, as before.
+`resin/backend/step_transport.py::all_ranks_refused` is the single place that
+decides the verdict, and both step transports call it, so every rank of the domain
+composes one verdict from one table of votes. A step gate is a collective over the
+whole attention-DP domain, so the ranks of a replica with no rows of its own cast
+their bits into the step of the replica that does. A driver therefore decides from
+its own step and never waits for another driver's vote.
 
 ## Process integration
 

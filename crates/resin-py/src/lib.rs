@@ -65,7 +65,7 @@ use parallelism::Parallelism;
 use resin_core::engine::{self as core, CompletionReason};
 use runner::{
     ResourceBinding, RunnerConfig, bind_runner_resources, optional_runner_callable,
-    resolve_runner_config, resolve_runner_contract, runner_error_is_post_accept,
+    resolve_runner_config, resolve_runner_contract,
 };
 
 fn default_sampling_seed(engine_id: u64, request_id: u64) -> i64 {
@@ -1190,6 +1190,20 @@ struct RequestPayload {
     media: Option<Arc<Py<PyAny>>>,
 }
 
+/// The failure of a runner call, as the core sees it. `accepted` is what the caller knows
+/// already; a post-accept mark on `error` makes the failure fatal wherever the caller stood, and
+/// a refusal mark — which only a step gate's unanimous vote can put there — makes it restorable
+/// even after the Engine had taken the step.
+fn runner_step_failure(py: Python<'_>, error: &PyErr, accepted: bool) -> core::Error {
+    let accepted = (accepted || runner::runner_error_is_post_accept(py, error))
+        && !runner::runner_error_is_step_refusal(py, error);
+    if accepted {
+        core::Error::execution(error.to_string())
+    } else {
+        core::Error::rejected(error.to_string())
+    }
+}
+
 fn core_error(error: core::Error) -> PyErr {
     match error.kind {
         core::ErrorKind::InvalidInput => PyValueError::new_err(error.to_string()),
@@ -1208,6 +1222,14 @@ struct PythonRunner<'a, 'py> {
     prompt_logprobs: Option<BorrowedLogprobs<'py>>,
 }
 impl PythonRunner<'_, '_> {
+    /// As [`PythonRunner::failed`], for the error a runner call raised, whose marks can decide
+    /// the failure's kind as well as `accepted` can.
+    fn failed_step(&mut self, error: PyErr, accepted: bool) -> core::Error {
+        let failure = runner_step_failure(self.py, &error, accepted);
+        self.error = Some(error);
+        failure
+    }
+    /// The failure of a runner call. `accepted` says the Engine had already taken the step.
     fn failed(&mut self, error: PyErr, accepted: bool) -> core::Error {
         let message = error.to_string();
         self.error = Some(error);
@@ -1232,10 +1254,9 @@ impl<'py> core::Runner<RequestPayload> for PythonRunner<'_, 'py> {
             .forward
             .bind(self.py)
             .call1((&plan,))
-            .map_err(|error| {
-                let accepted = runner_error_is_post_accept(self.py, &error);
-                self.failed(error, accepted)
-            })?;
+            // The marks on the exception decide alongside `accepted`: a coordinated step's gate
+            // verdict arrives here as an error that says what every rank reported.
+            .map_err(|error| self.failed_step(error, false))?;
         let plan = plan.borrow(self.py);
         let output = extract_runner_output(&output).map_err(|error| self.failed(error, true))?;
         let tokens = output
@@ -1298,16 +1319,20 @@ impl Engine {
         self.core.set_step_failures(true);
     }
 
-    /// The requests of the step the runner refused with the Engine intact, as the
-    /// core recorded them. An HTTP actor fails those clients and keeps stepping; an
-    /// empty drain means the failure was fatal and the exception must propagate.
-    /// [`Engine::enable_step_failures`] turns the recording on.
-    pub(crate) fn take_request_failures(&mut self) -> Vec<u64> {
-        self.core.take_step_failures()
-    }
-
     pub(crate) fn take_step_reports(&mut self) -> Vec<core::StepReport> {
         self.core.take_step_reports()
+    }
+
+    /// The requests of the newest step this Engine's runner refused with the Engine intact, as
+    /// the core recorded them; empty when the newest step succeeded or its failure was fatal.
+    /// An HTTP actor fails those clients and keeps stepping; an empty drain means the failure
+    /// was fatal and the exception must propagate. A coordinated driver's serving loop drains
+    /// this after a refusal every rank voted, to name the requests it isolated for its session.
+    /// See [`Engine::enable_step_failures`]. The Python-visible method below is the same drain,
+    /// named for the serving loop that reads it (`resin.backend.distributed`).
+    /// The IDs `take_request_failures` hands out, without the Python boundary.
+    pub(crate) fn take_refused_requests(&mut self) -> Vec<u64> {
+        self.core.take_step_failures()
     }
 
     fn step_once(
@@ -1552,8 +1577,10 @@ impl Engine {
             logprobs: None,
             prompt_logprobs: None,
         };
-        let accepted = accepted || runner_error_is_post_accept(py, &error);
-        let failure = runner.failed(error, accepted);
+        // A step every rank of its cohort voted a refusal restores its cohort even where this
+        // Engine had
+        // already taken the step; a post-accept mark keeps it fatal. See `runner_step_failure`.
+        let failure = runner.failed_step(error, accepted);
         let result = self.core.complete_step_with(&mut runner, Err(failure), Ok);
         result.err();
         runner.error.expect("preserved runner exception")
@@ -1909,6 +1936,20 @@ impl Engine {
         self.core.has_work() || !self.deferred_events.is_empty()
     }
 
+    /// Keep the refused step's requests for the reader below. A serving loop written in Python
+    /// (`resin.backend.distributed`) turns this on once, as the HTTP actor turns on the inherent
+    /// `Engine::enable_step_failures`; without a reader, a refused step only returns `Err`.
+    fn track_request_failures(&mut self) {
+        self.enable_step_failures();
+    }
+
+    /// The requests of the newest step this Engine's runner refused with the Engine intact.
+    /// See the inherent `Engine::take_refused_requests`; this is the same drain, for a serving
+    /// loop written in Python (`resin.backend.distributed`).
+    fn take_request_failures(&mut self) -> Vec<u64> {
+        self.take_refused_requests()
+    }
+
     #[getter]
     fn active_request_count(&self) -> usize {
         self.core.active_request_count()
@@ -2225,6 +2266,55 @@ mod _resin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The marks of a coordinated step's failure, as the Python coordinator composes them. A
+    /// failure the gate did not vote a refusal keeps only `DistributedExecutionError`'s class
+    /// mark, which is fatal; a voted refusal is raised with the pair set together, and the
+    /// refusal is the one that decides.
+    #[test]
+    fn a_voted_refusal_restores_the_cohort_even_marked_post_accept() {
+        use pyo3::exceptions::PyNotImplementedError;
+        use resin_core::engine::ErrorKind;
+
+        Python::initialize();
+        Python::attach(|py| {
+            let refused = PyNotImplementedError::new_err("this runner has no vision tower");
+            refused
+                .value(py)
+                .setattr("_resin_post_accept", true)
+                .expect("test exception");
+            refused
+                .value(py)
+                .setattr("_resin_step_refused", true)
+                .expect("test exception");
+            assert!(runner::runner_error_is_post_accept(py, &refused));
+            assert!(runner::runner_error_is_step_refusal(py, &refused));
+            // The Engine had taken the step, which is where a coordinated step's error lands.
+            assert_eq!(
+                runner_step_failure(py, &refused, true).kind,
+                ErrorKind::Rejected,
+                "the ranks voted that nothing changed, so the cohort goes back"
+            );
+
+            // Without the refusal mark, the same marks leave the step fatal, as any failure
+            // that may have written something must.
+            let faulted = PyNotImplementedError::new_err("a device fault");
+            faulted
+                .value(py)
+                .setattr("_resin_post_accept", true)
+                .expect("test exception");
+            assert_eq!(
+                runner_step_failure(py, &faulted, true).kind,
+                ErrorKind::Execution,
+                "a post-accept failure is fatal whatever its type"
+            );
+            assert_eq!(
+                runner_step_failure(py, &refused, false).kind,
+                ErrorKind::Rejected,
+                "an unmarked refusal of a lone Engine is unchanged"
+            );
+        });
+    }
 
     #[test]
     fn runner_results_require_native_output_or_callable_completion() {

@@ -794,9 +794,11 @@ impl Ds41Executor {
     /// `forward`'s checks.
     fn check_plan(&self, plan: &BatchPlan) -> PyResult<()> {
         if plan.media.iter().any(|m| m.is_some()) && self.model.marker <= 0 {
-            // A text-only build cannot run an image plan. A refusal here is a runner error after the
-            // Engine accepted the request, so it ends the actor and the server (story 14); the story
-            // 08 check is an admission-time one, and this stays only as the last line.
+            // A text-only build cannot run an image plan. Refusing here changes nothing, so the
+            // Engine puts the cohort back and the step's requests fail alone — on a lone Engine
+            // (story 14) and on the coordinated 8-card layout (story 15), where the step gate
+            // votes the refusal across the ranks. The story 08 check is an admission-time one,
+            // and this stays only as the last line.
             return Err(PyNotImplementedError::new_err(
                 "this runner has no vision tower; text prompts only",
             ));

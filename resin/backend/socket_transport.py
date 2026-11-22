@@ -4,8 +4,11 @@ The driver of a request replica holds one socket per follower (resin._resin.Step
 Each step is a few small frames in a fixed order:
 
 - CMD(seq): a command in the layout of encode_command, one frame per follower.
-- For a forward: PREPARED(seq) from every follower, then GO(seq) from the driver. GO carries
-  the first failure, if any, so that no rank enters a device collective alone. After the
+- For a forward: PREPARED(seq) from every follower, then GO(seq) from the driver. GO carries the
+  group's verdict on the step's readiness — its status names a refusal (story 15) apart from any
+  other failure — so that no rank enters a device collective alone. Every report frame (PREPARED,
+  ACCEPTED, DONE) leads with the two vote bytes of `step_transport.RankReport` and carries its
+  text behind them, which is where a follower's own vote reaches the driver's verdict. After the
   step, ACCEPTED(seq) from every follower. The driver waits for every ACCEPTED before its
   enqueue returns; followers do not wait for the driver.
 - For bind, release and metrics: DONE(seq) from every follower.
@@ -23,7 +26,7 @@ import math
 import numpy as np
 
 from resin.backend.command_transport import decode_command, encode_command
-from resin.backend.step_transport import first_error
+from resin.backend.step_transport import RankReport, StepFailure, all_ranks_refused
 from resin.backend.topology import ParallelGroups
 
 _CMD = 2
@@ -40,6 +43,41 @@ def _bytes(array: np.ndarray) -> np.ndarray:
 
 def _text(text: str | None) -> list[np.ndarray]:
     return [] if not text else [np.frombuffer(text.encode(), np.uint8)]
+
+
+# The status of the driver's GO frame: a step that stopped, and one that stopped because every
+# rank refused it. A follower reads the refusal there, since the GO is the one frame whose payload
+# is the group's verdict instead of one rank's report.
+_FAILED = 1
+_REFUSED = 2
+
+
+def _status(failure: StepFailure | None) -> int:
+    return 0 if failure is None else (_REFUSED if failure.refused else _FAILED)
+
+
+# The two bytes every report carries before its text: `idle`, then `fault`. They fill in
+# `step_transport.RankReport`, whose fields decide the vote; a frame's status only says whether
+# the rank failed at all, so a healthy gate stays a fixed-size header and no object pickling.
+_REPORT_HEADER = 2
+
+
+def _report_pieces(report: RankReport) -> list[np.ndarray]:
+    return [
+        np.array([int(report.idle), int(report.fault)], dtype=np.uint8),
+        *_text(report.text),
+    ]
+
+
+def _report_from(status: int, payload: np.ndarray, rank: int) -> RankReport:
+    if payload.size < _REPORT_HEADER:
+        raise ValueError("a step report frame ended before its vote")
+    return RankReport(
+        rank,
+        payload[_REPORT_HEADER:].tobytes().decode() if status else None,
+        idle=bool(payload[0]),
+        fault=bool(payload[1]),
+    )
 
 
 class _Frame:
@@ -110,58 +148,99 @@ class SocketStepTransport:
         frame.finish()
         return command
 
-    def _collect(self, kind: int, error: str | None, what: str) -> str | None:
+    def _collect(
+        self, kind: int, report: RankReport, what: str, *, refusable=True
+    ) -> StepFailure | None:
+        """The driver's verdict of one gate: its own report and every follower's."""
+
         replies = self._channel.gather(kind, self._seq, self.timeout, what)
-        errors = [error]
-        errors.extend(
-            (payload.tobytes().decode() or "failed") if status else None
-            for _, status, payload in replies
+        return all_ranks_refused(
+            [report]
+            + [
+                _report_from(status, payload, rank) for rank, status, payload in replies
+            ],
+            refusable=refusable,
         )
-        return first_error(self.groups.replica, errors)
 
-    def _reply(self, kind: int, error: str | None, what: str) -> str | None:
-        self._send(kind, self._seq, int(error is not None), _text(error), what)
-        return None if error is None else f"rank {self.groups.rank}: {error}"
+    def _reply(
+        self, kind: int, report: RankReport, what: str, *, refusable=True
+    ) -> StepFailure | None:
+        """A follower's report of one gate: its text and its two bits, sent to the driver.
 
-    def prepared(self, step_id: int, error: str | None) -> str | None:
+        The reply returns this rank's own verdict, which is all a follower of one rank can vote:
+        what its runner reported, whether it ran any of the step's rows, and whether it said it
+        may have changed state. The driver composes the group's verdict from every one of these
+        votes, and a follower that is wrong about its peers is corrected by the driver's `finish`
+        command, which poisons it. A follower owns no Engine and no requests, so its own verdict
+        decides only whether this rank keeps its cohort.
+        """
+
+        self._send(
+            kind, self._seq, 1 if report.text else 0, _report_pieces(report), what
+        )
+        return all_ranks_refused([report], refusable=refusable)
+
+    def prepared(self, step_id: int, report: RankReport) -> StepFailure | None:
         what = f"GO of step {step_id}"
         if self._driver:
             try:
-                failure = self._collect(_PREPARED, error, f"PREPARED of step {step_id}")
+                failure = self._collect(
+                    _PREPARED, report, f"PREPARED of step {step_id}", refusable=False
+                )
             except BaseException as exc:
                 # Stop the followers that are still there before raising.
                 text = f"rank {self.groups.rank}: {type(exc).__name__}: {exc}"
                 try:
-                    self._send(_GO, self._seq, 1, _text(text), what)
+                    self._send(_GO, self._seq, _FAILED, _text(text), what)
                 except BaseException:
                     pass
                 raise
-            self._send(_GO, self._seq, int(failure is not None), _text(failure), what)
+            self._send(
+                _GO,
+                self._seq,
+                _status(failure),
+                _text(failure),
+                what,
+            )
             return failure
-        self._reply(_PREPARED, error, f"PREPARED of step {step_id}")
+        self._reply(_PREPARED, report, f"PREPARED of step {step_id}")
         frame = self._channel.receive(self.timeout, what)
         kind, seq, status, payload = frame
         if kind == _CMD and seq == self._seq + 1:
             # The driver ended the step without GO; its command (a finish with the error) is next.
             self._held = frame
-            return f"the driver stopped step {step_id} before it began"
+            return StepFailure(f"the driver stopped step {step_id} before it began")
         if kind != _GO or seq != self._seq:
             raise RuntimeError(
                 f"step channel protocol error: wanted {what} (sequence {self._seq}), "
                 f"got kind {kind} with sequence {seq}"
             )
-        return (payload.tobytes().decode() or "failed") if status else None
+        if not status:
+            return None
+        message = payload.tobytes().decode() or "failed"
+        return StepFailure(message, refused=status == _REFUSED)
 
-    def finished(self, step_id: int, error: str | None) -> str | None:
+    def finished(self, step_id: int, report: RankReport) -> StepFailure | None:
+        """Driver: the verdict of the completion gate. Follower: its own report of it.
+
+        A follower votes alone here, so its verdict is local: what its runner reported, whether it
+        ran rows, whether it said it may have changed state. The group's verdict still decides what
+        the rank does with it, because a follower cannot start a step the driver has not commanded,
+        and the driver's next frames carry that verdict: a refused step ends with no `finish` (a
+        refusal, story 15), any other failure sends a `finish` with the error, which poisons this
+        rank like every other. A rank whose own report cast a fault could not have made a group
+        refusal anyway: `all_ranks_refused` reads that bit as fatal on the driver's table.
+        """
+
         what = f"ACCEPTED of step {step_id}"
         if self._driver:
-            return self._collect(_ACCEPTED, error, what)
-        return self._reply(_ACCEPTED, error, what)
+            return self._collect(_ACCEPTED, report, what)
+        return self._reply(_ACCEPTED, report, what)
 
-    def acknowledge(self, error: str | None) -> str | None:
+    def acknowledge(self, report: RankReport) -> StepFailure | None:
         if self._driver:
-            return self._collect(_DONE, error, "DONE")
-        return self._reply(_DONE, error, "DONE")
+            return self._collect(_DONE, report, "DONE", refusable=False)
+        return self._reply(_DONE, report, "DONE", refusable=False)
 
     def gather_bytes(self, payload: bytes) -> list[bytes] | None:
         if self._driver:

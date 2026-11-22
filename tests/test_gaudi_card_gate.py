@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import pytest
 
+from resin.backend.step_transport import RankReport
 from resin_models_gaudi.synapse.card_gate import CardGate, GatedTransport
 from resin_models_gaudi.synapse.dry import dry_device
 
@@ -36,20 +37,20 @@ def test_the_transport_marks_forward_steps_only():
         def receive(self) -> dict:
             return self.commands.pop(0)
 
-        def finished(self, step_id, error):
-            return error
+        def finished(self, step_id, report):
+            return report.text
 
-        def acknowledge(self, error):
+        def acknowledge(self, report):
             return "acknowledged"
 
     gate = _Gate()
     transport = GatedTransport(cast(Any, Inner()), cast(Any, gate))
     assert transport.receive() == {"operation": "bind"}
     assert not gate.tp_busy
-    assert transport.acknowledge(None) == "acknowledged"
+    assert transport.acknowledge(RankReport(0, None)) == "acknowledged"
     transport.receive()
     assert gate.tp_busy
-    assert transport.finished(1, "failed") == "failed"
+    assert transport.finished(1, RankReport(0, "failed")) == "failed"
     assert not gate.tp_busy and gate.calls == ["begin", "end"]
 
 
@@ -58,7 +59,7 @@ def test_the_drivers_transport_marks_the_forward_steps_that_it_sends():
         def send(self, command) -> None:
             pass
 
-        def finished(self, step_id, error):
+        def finished(self, step_id, report):
             return None
 
     gate = _Gate()
@@ -67,7 +68,7 @@ def test_the_drivers_transport_marks_the_forward_steps_that_it_sends():
     assert not gate.tp_busy
     transport.send({"operation": "forward"})
     assert gate.tp_busy
-    transport.finished(1, None)
+    transport.finished(1, RankReport(0, None))
     assert not gate.tp_busy
 
 
@@ -76,14 +77,14 @@ def test_a_step_that_stops_at_its_first_gate_ends_on_the_card():
         def receive(self) -> dict:
             return {"operation": "forward"}
 
-        def prepared(self, step_id, error):
+        def prepared(self, step_id, report):
             raise RuntimeError("another rank failed")
 
     gate = _Gate()
     transport = GatedTransport(cast(Any, Inner()), cast(Any, gate))
     transport.receive()
     with pytest.raises(RuntimeError, match="another rank"):
-        transport.prepared(1, None)
+        transport.prepared(1, RankReport(0, None))
     assert not gate.tp_busy
 
 

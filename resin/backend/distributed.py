@@ -7,6 +7,7 @@ its existing step boundary; model runtimes own partitioning and device collectiv
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from time import perf_counter
 from types import SimpleNamespace
@@ -17,19 +18,67 @@ from resin._resin import _HistogramAccumulator
 from resin.backend.control_plane import ControlPlane
 from resin.backend.metrics import RunnerMetrics
 from resin.backend.plan_transport import PlanTransport
-from resin.backend.step_transport import GlooStepTransport, StepTransport
+from resin.backend.step_transport import GlooStepTransport, RankReport, StepTransport
 from resin.backend.step_transport import first_error as _first_error
 from resin.backend.topology import ParallelGroups, RankGroup
+
+logger = logging.getLogger(__name__)
 
 
 class DistributedExecutionError(RuntimeError):
     """A coordinated failure is fatal: another rank may have changed model state."""
 
     _resin_post_accept = True
+    # False on the class: a composed failure is fatal by default. `_gate` sets the refusal mark on
+    # the instance of a failure every rank of the step voted down, together with
+    # `_resin_post_accept = False`, and the Rust boundary reads the pair (`runner_step_failure`,
+    # `crates/resin-py/src/runner.rs`). The contract a refusal claims lives with the vote:
+    # `step_transport.all_ranks_refused`.
+    _resin_step_refused = False
+
+
+class StepRefused(DistributedExecutionError):
+    """A step every rank refused, reported to the serving loop that has to isolate it.
+
+    `DistributedEngine.step` raises this in place of a fatal error, on every driver whose step
+    every rank of the domain refused: the driver whose `local.step()` raised, whose
+    `refused_requests` name the rows its Engine restored, and a driver whose replica ran none of
+    the step's rows, which names nothing and isolates nothing. Both keep serving, because the
+    ranks do not disagree about their cohort — the gate's vote is what settles that, and a step
+    that only some ranks refused, or that any rank reported as a post-accept failure, stays a
+    `DistributedExecutionError`, which is fatal on every rank.
+
+    The marks state the same thing the class states, as a pair: nothing may have changed, and the
+    step's vote is why. No Engine sees this error — this rank's Engine had already restored its
+    cohort before the step ended — but a reader that consults the marks finds them telling the
+    truth about what happened.
+    """
+
+    def __init__(self, message: str, refused_requests: list[int]):
+        super().__init__(message)
+        self.refused_requests = list(refused_requests)
+        # Instance attributes, so that the class marks of `DistributedExecutionError` — fatal by
+        # default — describe every other coordinated failure, and only this one says "refused".
+        self._resin_step_refused = True
+        self._resin_post_accept = False
 
 
 def _message(error: BaseException | None) -> str | None:
     return None if error is None else f"{type(error).__name__}: {error}"
+
+
+def _post_accept(error: BaseException) -> bool:
+    """Whether this rank's own report says its runner may have changed state mid-step.
+
+    A runner class marks that with `_resin_post_accept` (`SynapseError` does, so a device fault
+    stays fatal even though its `RuntimeError` text would not be). A vote cannot read a mark out
+    of report text, so each rank checks its own exception and refuses to call the step a refusal
+    when its own runner said it may have written something. That is half of the contract in
+    `step_transport.all_ranks_refused`; the other half is that a rank whose Engine ended up
+    poisoned has nothing to restore, and names no isolated requests.
+    """
+
+    return bool(getattr(error, "_resin_post_accept", False))
 
 
 def _runner_signature(config: RunnerConfig):
@@ -123,6 +172,13 @@ class DistributedWorker:
         self.closed = False
         self.failure = None
         self._entered = False
+        # The last step gate's verdict, and this rank's two bits of its own vote — whether it ran
+        # any of the step's rows, and whether its own runner said it may have changed state.
+        # Together they decide whether the step isolates; see `_gate` and `_report`.
+        self._step_refused, self._step_fault = False, False
+        # None until this rank is handed the step's plan, which is where it learns whether the
+        # step has any of its rows. See `_report`.
+        self._step_idle: bool | None = None
         self._step_id, self._phase = 0, None
         self._forward, self._validate, self._enqueue = None, None, None
         self._completion = None
@@ -264,8 +320,34 @@ class DistributedWorker:
             snapshots.append((rank, RunnerMetrics(**value)))
         return tuple(snapshots)
 
+    def _begin_step(self) -> None:
+        """Clear this step's verdicts, so a step never inherits the last one's."""
+
+        self._step_refused, self._step_fault = False, False
+        self._step_idle = None
+
+    def _report(self, error: str | None) -> "RankReport":
+        """This rank's vote in one step gate; see `step_transport.RankReport`."""
+
+        # A rank that never reached the plan of a step votes as though it had run rows, the safe
+        # side: only a step that failed before any gate can still be voting here, and that step is
+        # fatal whatever the vote says.
+        return RankReport(
+            self.groups.rank,
+            error,
+            idle=False if self._step_idle is None else self._step_idle,
+            fault=self._step_fault,
+        )
+
     def _gate(self, gate, *args, domain=True):
-        """Run one step gate; raise if any rank failed or the transport failed."""
+        """Run one step gate; raise if any rank failed or the transport failed.
+
+        The completion gate that every rank of the step refused raises the failure marked
+        `_resin_step_refused`: the vote is the transport's
+        (`step_transport.all_ranks_refused`), so every rank raises the same verdict, and this
+        rank's Engine keeps its cohort on the scheduler, as a lone Engine's does when its runner
+        refuses a plan. See `_step_gate`.
+        """
 
         metrics = self._metrics
         # Like _vote: only the domain-wide gates of attention DP are timed.
@@ -277,14 +359,33 @@ class DistributedWorker:
             self.failure = self.failure or "interrupted"
             raise
         except BaseException as exc:
+            # A transport that failed is not a verdict: no rank can claim the step changed
+            # nothing, so the step stays fatal whatever the last one's vote said.
             self.failure = _message(exc)
+            self._step_refused = False
             raise DistributedExecutionError(self.failure) from exc
         finally:
             if timed:
                 assert metrics is not None
                 metrics.observe(perf_counter() - started)
+        self._step_refused = (
+            bool(getattr(failure, "refused", False)) if failure else False
+        )
         if failure:
-            raise DistributedExecutionError(failure)
+            # The verdict belongs to the ranks of the step, each of which voted with its own
+            # report and its own two bits (`_report`). It is recorded on the worker as well as on
+            # the error, because a driver's own Engine error reaches `step` first and the gate's
+            # verdict arrives beside it, not in place of it.
+            error = DistributedExecutionError(failure)
+            if self._step_refused:
+                # Every rank of the domain refused and none of them accepted anything, so no rank's
+                # runner changed any state. The two marks go together: this error says nothing may
+                # have changed, and `runner_step_failure` in `crates/resin-py/src/runner.rs`
+                # honours that claim over this class's default `_resin_post_accept = True`. A
+                # failure the vote did not carry keeps that default and stays fatal.
+                error._resin_step_refused = True
+                error._resin_post_accept = False
+            raise error
 
     @property
     def _driver_group(self) -> RankGroup:
@@ -366,6 +467,22 @@ class DistributedWorker:
                 self.failure = self.failure or _message(exc)
                 raise DistributedExecutionError(self.failure) from exc
 
+    def _forward_step(self, command):
+        """Execute a forward command on a follower.
+
+        A step the group refused is recorded as no failure, which keeps this rank serving: the
+        driver sends no `finish` for a refused step, and a `finish` carrying an error would
+        poison every follower (story 15). Any other failure keeps today's behaviour, and a rank
+        that refused while a peer faulted is closed by the driver's `finish` like everyone else.
+        """
+
+        try:
+            self._execute(command)
+        except DistributedExecutionError as exc:
+            if self.failure is None and self._step_refused:
+                return
+            self.failure = self.failure or str(exc)
+
     def _local_command(self, command):
         operation = command["operation"]
         if operation == "metrics_snapshot":
@@ -400,7 +517,13 @@ class DistributedWorker:
                 raise ValueError(f"unknown worker operation: {operation}")
         except BaseException as exc:
             error = _message(exc)
-        self._gate(self._transport.acknowledge, error, domain=False)
+        # No step is in progress here, so this rank votes the bind/release/metrics gate with its
+        # report alone: `acknowledge` is a readiness gate, which never votes a refusal.
+        self._gate(
+            self._transport.acknowledge,
+            RankReport(self.groups.rank, error),
+            domain=False,
+        )
 
     def bind_resources(self, binding):
         command = {"operation": "bind", "cache_pool_id": binding.cache_pool_id}
@@ -493,10 +616,18 @@ class DistributedWorker:
         return self._execute(command, plan)
 
     def _execute(self, command, plan=None):
+        self._begin_step()
         error, context, prepared, interrupt = None, None, None, None
         try:
             if plan is None and command["payload"] is not None:
                 plan = self._plans.restore(command["payload"])
+            # Whether the step has any of this rank's rows, which is this rank's vote at its
+            # gate: an attention replica whose batch is empty still joins every step of its
+            # domain with a placeholder run, and its runner was never handed the plan the others
+            # declined (`step_transport.all_ranks_refused`). A rank that ran rows and refused them
+            # votes a refusal; a rank that ran rows and returned votes a disagreement, which is
+            # fatal. Every rank of a step learns this the same way, from the plan it was given.
+            self._step_idle = plan is None
             context = StepContext(
                 self.groups,
                 command["step_id"],
@@ -512,7 +643,9 @@ class DistributedWorker:
         except KeyboardInterrupt as exc:
             error, interrupt = "interrupted", exc
         except BaseException as exc:
-            error = _message(exc)
+            # This rank reports its own failure; the verdict on the step as a whole belongs to
+            # the gate, and reaches this rank as the error the gate raises.
+            error, self._step_fault = _message(exc), _post_accept(exc)
         self._step_gate(self._transport.prepared, command["step_id"], error, interrupt)
         result, error = None, None
         previous = self._completion
@@ -558,18 +691,24 @@ class DistributedWorker:
         except KeyboardInterrupt as exc:
             error, interrupt = "interrupted", exc
         except BaseException as exc:
-            error = _message(exc)
+            error, self._step_fault = _message(exc), _post_accept(exc)
         self._step_gate(self._transport.finished, command["step_id"], error, interrupt)
         return result
 
     def _step_gate(self, gate, step_id, error, interrupt):
         """A gate of a step. After Ctrl-C in this rank's step, the other ranks still learn at
-        the gate that the step failed, and then Ctrl-C stops this process."""
+        the gate that the step failed, and then Ctrl-C stops this process.
+
+        The failure of a step every rank refused is the one failure a gate reports without
+        ending the rank: `_gate` marks the error it raises, and `_forward_step` and
+        `DistributedEngine.step` isolate it. Ctrl-C keeps its own path: a rank that was
+        interrupted cannot promise that its device work left nothing behind.
+        """
         if interrupt is None:
-            self._gate(gate, step_id, error)
+            self._gate(gate, step_id, self._report(error))
             return
         try:
-            self._gate(gate, step_id, error)
+            self._gate(gate, step_id, self._report(error))
         except DistributedExecutionError:
             pass
         self.failure = self.failure or "interrupted"
@@ -594,7 +733,7 @@ class DistributedWorker:
                 return
             try:
                 if operation == "forward":
-                    self._execute(command)
+                    self._forward_step(command)
                 elif operation == "finish":
                     self.failure = self.failure or command["error"]
                 else:
@@ -620,6 +759,9 @@ class DistributedEngine:
         error = None
         try:
             self._local = Engine(worker, **engine_options)
+            # `step` names the requests a refused step restored, so this serving loop is the
+            # reader of that record; a lone Engine's HTTP actor turns the same record on in Rust.
+            self._local.track_request_failures()
         except BaseException as exc:
             error = _message(exc)
         errors = worker._drivers("initialize", error)
@@ -736,15 +878,28 @@ class DistributedEngine:
             BatchPhase.PREFILL if phase == "prefill" else BatchPhase.DECODE
         )
         self.worker._entered = False
+        self.worker._begin_step()
         events, error, interrupt = [], None, None
+        refused: list[int] = []
+        # `_execute` overwrites this with the answer the rank can actually give, from the plan it
+        # is handed. The placeholder only covers a step that never reached its worker, which fails
+        # before any gate and so is fatal whatever the vote says.
+        self.worker._step_idle = proposal is None
         try:
             events = self.local.step(
                 phase=self.worker._phase, allow_overlap=allow_overlap
             )
-        except KeyboardInterrupt as exc:
-            error, interrupt = "interrupted", exc
-        except BaseException as exc:
-            error = _message(exc)
+        except KeyboardInterrupt as interrupted:
+            error, interrupt = "interrupted", interrupted
+        except BaseException as raised:
+            error = _message(raised)
+        finally:
+            # Drain the Engine's record of refused requests on every attempt, pass or fail, so
+            # that `refused` can only ever name this step: a committed step already cleared the
+            # record, and a step that never started left the last one's, which must not ride a
+            # later exception. A poisoned Engine restored nothing to name. The HTTP session
+            # takes the IDs this call reports, so this drain is the record's only reader here.
+            refused = [] if self.local.poisoned else self.local.take_request_failures()
         if not self.worker._entered:
             # Empty, mismatched, or rejected preparation still joins the vote.
             try:
@@ -754,8 +909,8 @@ class DistributedEngine:
                 self.worker._coordinate(None, error, enqueue=allow_overlap)
             except KeyboardInterrupt as exc:
                 error, interrupt = error or "interrupted", interrupt or exc
-            except BaseException as exc:
-                error = error or _message(exc)
+            except BaseException as raised:
+                error = error or _message(raised)
         errors = self.worker._drivers("commit", error)
         failure = _first_error(self.worker._driver_group, errors)
         if interrupt is not None:
@@ -765,7 +920,33 @@ class DistributedEngine:
             except DistributedExecutionError:
                 pass
             raise interrupt
-        self._finish(failure)
+        if failure:
+            # Two promises, two checks. `_step_refused` is the vote of every rank of this step's
+            # domain (`step_transport.all_ranks_refused`): each voted that its own runner declined
+            # the plan and that no rank accepted anything, so the ranks cannot disagree about their
+            # cohort. A healthy local Engine is this rank's proof that it holds a restored cohort:
+            # an Engine that kept its batch — its runner wrote something, or its `release` failed —
+            # makes the step fatal on every rank, whatever the vote said.
+            #
+            # A driver whose own replica ran none of the step's rows votes idle, raises this same
+            # way, and isolates nothing, so no replica ever isolates while a peer closes: the
+            # ranks of the other replicas cast their bits into this same gate (a gate spans the
+            # domain, and an idle replica joins the step of a peer replica), so a fault anywhere
+            # in the step makes the verdict fatal here too. Nothing waits for another driver's
+            # vote. Story 15's first draft did wait for the other drivers, and a driver whose
+            # peers had no step of their own to run with sat "pending the other drivers' step
+            # votes" forever.
+            #
+            # A refused step ends with no failure recorded and no `finish` sent (a follower
+            # treats one as a poison): the requests this driver isolated ride the exception to
+            # the frontend, which fails them alone and serves the rest.
+            if self.worker._step_refused and not self.local.poisoned:
+                logger.error(
+                    f"step {self._step_id} was refused by every rank: its "
+                    f"{len(refused)} local request(s) failed alone, this replica keeps serving"
+                )
+                raise StepRefused(failure, refused)
+            self._finish(failure)
         return events
 
     def close(self):

@@ -69,6 +69,9 @@ class RankRunner:
         self.calls = []
         self.released = []
         self.cancel_requests = set()
+        # What this rank's own runner last raised, as the step gate would report it, and the
+        # requests this driver isolated from a refused step. A refusal test reads both.
+        self.error_seen = None
 
     def configure_metrics(self, *, enabled=True):
         self.metrics_enabled = enabled
@@ -96,6 +99,12 @@ class RankRunner:
         dist.all_reduce(marker, group=self.groups.device_domain.handle)
         self.calls.append(plan is None)
         if plan is None:
+            if self.case == "refusal_mixed" and context.placeholder:
+                # The mixed case needs a fault. On a step whose rows all belong to one replica,
+                # only a rank reporting a placeholder run can cast one: an idle rank that returns
+                # votes refused. The other rank refuses the plan it was given, and the two
+                # reports meet at one gate, where a single fault makes the step fatal.
+                raise self._seen(RuntimeError("injected remote forward fault"))
             return None
         for row, (start, end) in enumerate(
             zip(plan.token_indptr[:-1], plan.token_indptr[1:], strict=True)
@@ -103,15 +112,15 @@ class RankRunner:
             if 4 in plan.token_ids[start:end] and plan.context_lengths[row] == 0:
                 self.cancel_requests.add(int(plan.sequence_ids[row]))
         if 99 in plan.token_ids:
-            if self.case == "refusal":
-                # A real runner refuses a plan it cannot serve with
-                # NotImplementedError (`check_plan`, gaudi_ds41.rs:795-801). Both
-                # that type and RuntimeError become `ErrorKind::Rejected` at
-                # `PythonRunner::forward` (lib.rs:1228-1237), where only a
-                # `_resin_post_accept` mark makes a failure fatal. See
-                # tests/test_distributed_http_refusal.py.
-                raise NotImplementedError("injected remote forward refusal")
-            raise RuntimeError("injected remote forward failure")
+            # A real runner refuses a plan it cannot serve with NotImplementedError
+            # (`check_plan`, gaudi_ds41.rs). Both that type and a `RuntimeError` become
+            # `ErrorKind::Rejected` at `PythonRunner::forward`, where only a
+            # `_resin_post_accept` mark makes a failure fatal. A step every rank refused is a
+            # refusal; a step where the ranks disagree is a fault. Both outcomes are measured in
+            # tests/test_distributed_http_refusal.py.
+            if self.case == "refusal" or self.case == "refusal_mixed":
+                raise self._seen(NotImplementedError("injected remote forward refusal"))
+            raise self._seen(RuntimeError("injected remote forward failure"))
         replica = self.groups.topology.coordinates(self.groups.rank)[0]
         logits = torch.zeros(plan.num_sequences, 32)
         logits[:, 10 + replica] = 2
@@ -122,6 +131,12 @@ class RankRunner:
             plan,
             prompt_logprobs=prompt_scores(plan, all_logits),
         )
+
+    def _seen(self, error):
+        """Record what this rank's runner raised, in the form a step gate reports it."""
+
+        self.error_seen = f"{type(error).__name__}: {error}"
+        return error
 
 
 def _serve_rank(rank, world_size, directory, port, case):
@@ -143,6 +158,9 @@ def _serve_rank(rank, world_size, directory, port, case):
     engine = None
     server = None
     error = None
+    # What this driver isolated from a refused step, and what the frontend reported at the moment
+    # the harness asked it to stop.
+    states: dict = {}
     try:
         if not groups.is_driver:
             worker.serve()
@@ -153,6 +171,23 @@ def _serve_rank(rank, world_size, directory, port, case):
                 context_length=2048,
                 enable_metrics=case in ("normal", "metrics_failure"),
             )
+            if case.startswith("refusal"):
+                # The driver's own isolation decision, read off the exception it raised: the
+                # requests its Engine restored. Story 15 says an idle replica isolates nothing
+                # while the replica that held the request isolates its request, so the test reads
+                # the decision, not only its effect on the clients.
+                from resin.backend.distributed import StepRefused
+
+                coordinated_step = DistributedEngine.step
+
+                def isolate(driver, *args, **kwargs):
+                    try:
+                        return coordinated_step(driver, *args, **kwargs)
+                    except StepRefused as step:
+                        states["refused"] = sorted(step.refused_requests)
+                        raise
+
+                patch.setattr(DistributedEngine, "step", isolate)
             recipe = RankRecipe(rank, "normal")
             if case == "initialize" and groups.drivers.local_rank == 1:
                 # Native session initialization snapshots an optional tokenizer.
@@ -260,6 +295,7 @@ def _serve_rank(rank, world_size, directory, port, case):
                 def stop():
                     while not Path(directory, "stop").exists():
                         time.sleep(0.01)
+                    states["running_before_stop"] = server.running
                     server.shutdown()
 
                 threading.Thread(target=stop, daemon=True).start()
@@ -275,8 +311,13 @@ def _serve_rank(rank, world_size, directory, port, case):
                     "closed": worker.closed,
                     "calls": runner.calls,
                     "released": runner.released,
+                    "runner_error": runner.error_seen,
+                    "refused": states.get("refused"),
+                    "running_before_stop": states.get("running_before_stop"),
                     "engine_closed": None if engine is None else engine.closed,
                     # A refusal test reads whether the coordinated frontend is still up.
+                    # Whether the frontend was up when the harness asked it to stop; None if it
+                    # never got that far, which is its own answer.
                     "running": None if server is None else server.running,
                 }
             )

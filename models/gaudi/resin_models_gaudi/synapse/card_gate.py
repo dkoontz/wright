@@ -17,7 +17,7 @@ runs Python to pass it.
 
 from __future__ import annotations
 
-from resin.backend.step_transport import StepTransport
+from resin.backend.step_transport import RankReport, StepFailure, StepTransport
 
 HOLDOFF = 0.005
 """Seconds with no TP step on the card before a replica step starts in the TP model's idle time."""
@@ -31,7 +31,9 @@ def CardGate(device, *, share: float = 0.0, holdoff: float = HOLDOFF):
 
     if share < 0:
         raise ValueError("share takes 0 or more")
-    first = device.event_slots(3)  # the TP step, the replica step, a shared replica step's start
+    first = device.event_slots(
+        3
+    )  # the TP step, the replica step, a shared replica step's start
     for slot in (first + 2, first + 1):
         device.timed_event(slot)
     return NativeGate(device.glue, first, share, holdoff)
@@ -54,16 +56,16 @@ class GatedTransport(StepTransport):
             self._open = True
         return command
 
-    def prepared(self, step_id: int, error: str | None) -> str | None:
+    def prepared(self, step_id: int, report: RankReport) -> StepFailure | None:
         try:
-            return self._inner.prepared(step_id, error)
+            return self._inner.prepared(step_id, report)
         except BaseException:
             self._end()  # the step stops here: no finished() follows
             raise
 
-    def finished(self, step_id: int, error: str | None) -> str | None:
+    def finished(self, step_id: int, report: RankReport) -> StepFailure | None:
         try:
-            return self._inner.finished(step_id, error)
+            return self._inner.finished(step_id, report)
         finally:
             self._end()
 
@@ -78,8 +80,8 @@ class GatedTransport(StepTransport):
             self._gate.tp_begin()
             self._open = True
 
-    def acknowledge(self, error: str | None) -> str | None:
-        return self._inner.acknowledge(error)
+    def acknowledge(self, report: RankReport) -> StepFailure | None:
+        return self._inner.acknowledge(report)
 
     def gather_bytes(self, payload: bytes) -> list[bytes] | None:
         return self._inner.gather_bytes(payload)
