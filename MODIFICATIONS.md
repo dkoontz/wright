@@ -80,6 +80,7 @@ Resin's `LICENSE` file held the Apache License 2.0. Wright moved that text, unch
 - `resin/numa.py`
 - `resin/process.py`
 - `resin/server/__init__.py`
+- `resin/server/distributed.py`
 - `scripts/bench.py`
 - `scripts/cloc.py`
 - `scripts/rust_build_and_types.py`

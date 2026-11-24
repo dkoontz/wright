@@ -405,6 +405,15 @@ fn chat_stream(
                     break;
                 }
                 GenerationEvent::Error { message } | GenerationEvent::Rejected { message } => {
+                    // A refusal cannot reach a stream after its first token, so a stream keeps one
+                    // error shape. The Engine restores a step the runner refuses before it emits
+                    // any token of that step (`complete_step_with` returns the error instead of
+                    // completing the batch, so no TokenEvent of it reaches a session), and the
+                    // isolation paths send exactly one terminal event, the 400, to a client that
+                    // has received nothing. A refusal after a first token would need the Engine to
+                    // publish a refused step's tokens, which it never does. Only a mid-stream fault
+                    // can arrive here, and the headers are already 200; the 400 of a refused step
+                    // reaches a client non-streaming (`failure_response`).
                     terminated = true;
                     yield Ok(Event::default().data(json_error(message, "server_error").to_string()));
                     break;
@@ -715,6 +724,8 @@ fn responses_stream(
                     break;
                 }
                 GenerationEvent::Error { message } | GenerationEvent::Rejected { message } => {
+                    // A refusal cannot reach a stream after its first token (see `chat_stream`), so
+                    // only a mid-stream fault arrives here.
                     terminated = true;
                     yield Ok(Event::default().data(event_json("error", sequence, json_error(message, "server_error")).to_string()));
                     break;

@@ -3,6 +3,42 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-24 — Decision 3 done: a refused step reaches its client as a 400 (worker, task_e38b662c8e1c)
+
+A step the Engine refused, or one every rank's vote refused, ended its client with
+`GenerationEvent::Error`: HTTP 500, our status for a request we ran and lost. It is now
+`GenerationEvent::Rejected`, the 400 `invalid_request_error` an admission refusal already sends,
+because no rank ran the request. Nothing else changed status: a fault still poisons, still closes
+the group or ends the actor, and still ends its clients with a 500.
+
+`Session::fail_requests` takes a `StepFailureKind` (`crates/resin-py/src/http_session.rs`) instead
+of deciding, and only the two callers know which they saw: the native actor through
+`fail_refused_requests`, which is a refusal exactly when the Engine's `take_refused_requests`
+returned IDs, and the coordinated driver, which is in that branch only because it caught a
+`StepRefused` (`resin/server/distributed.py`). No site reads a message text or a runner exception
+class. `crates/resin-core/tests/engine.rs::a_failure_after_a_refused_step_names_no_refused_request`
+pins the invariant the native path rests on: a step that poisoned the Engine names nothing, even
+one whose error was classified `Rejected`.
+
+Found on the way: three event forwarders counted `Finished` and `Error` as terminal and not
+`Rejected` (`SessionCore::process`, `http_distributed.rs`, `http_replicas.rs`). `Rejected` is a
+Wright event — upstream's protocol has no such variant — so the sets were right for upstream and
+drifted when Wright added it. No client status was wrong: every receiver stops at its first terminal
+event. What went wrong is behind that — the driver's packet carried a second, spurious terminal 500
+for the same request, and a router kept the client counted, and cancelled it next round, after its
+lease was retired. All three now treat a refusal as terminal.
+
+Streaming: a refusal cannot reach a stream after its first token, because the Engine restores a
+refused step before emitting any token of it. The three SSE sites keep their single error frame,
+with that reason written at each (`openai.rs`, `anthropic.rs`).
+
+Checks: `cargo fmt --all --check`, `cargo test --locked -p resin-core` (180), and the resin-http
+protocol suite pass here. `tests/test_step_refusal_status.py` is new, hardware-free, and reads the
+two call sites, so it runs on a host that cannot build the extension. `resin-py` does not compile
+on macOS, so `crates/resin-py/src/*` and the two suites that import `resin`
+(`tests/test_http_lifecycle.py`, `tests/test_distributed_http_refusal.py`) are Linux-host gaps,
+along with story 15's card-session check, whose expectation is now a 400.
+
 ## 2026-11-22 — Story 18 opened: vision memory is not in the reserve (cos)
 
 Story 17's other option is to grow the aligner region. Working out what that costs found a second

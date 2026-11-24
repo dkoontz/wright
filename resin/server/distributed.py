@@ -173,9 +173,16 @@ class DistributedHttpCoordinator:
             assert self.session is not None
             if refused:
                 # Each driver fails the requests its own Engine restored, so the gather below
-                # carries one terminal 500 per refused request, whichever replica held it.
+                # carries one terminal event per refused request, whichever replica held it. This
+                # is the refusal case by construction: `StepRefused` is the only class that gets
+                # here, since a `DistributedExecutionError` closed the group above and never
+                # reaches this line. `refused_step=True` sends that refusal on to the client as a
+                # 400, the status of a request refused for its own content; any other step failure
+                # ends its client with a 500 and closes the group instead.
                 self.session.fail_requests(
-                    refused, f"the runner refused this request: {refusal}"
+                    refused,
+                    f"the runner refused this request: {refusal}",
+                    refused_step=True,
                 )
             packet = self.session.process(events)
             assert ingress is not None

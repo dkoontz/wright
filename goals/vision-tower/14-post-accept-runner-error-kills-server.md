@@ -64,8 +64,9 @@ serve, a device error mid-step) still takes the server down.
 
 A runner refusal that leaves the Engine intact is now reported as a value, not an exception type:
 `EngineCore` keeps the refused step's request IDs in a `step_failures` mailbox, the HTTP actor
-drains it, fails those clients with a 500, and keeps stepping. A failure that poisons the Engine
-or quarantines its resources still ends the actor, now with a log line that names the choice.
+drains it, fails those clients with a 400 naming the refusal, and keeps stepping. A failure that
+poisons the Engine or quarantines its resources still ends the actor, now with a log line that
+names the choice.
 
 Story 15 (done 2026-11-22) extended the fix to the coordinated 8-card layout, where the step gate
 now votes the refusal across the ranks; `15-refusal-ends-the-8-card-server.md` and

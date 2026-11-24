@@ -58,8 +58,15 @@ keeps serving; a fault anywhere still closes the group.
 Done hardware-free. One check waits for a card session, since no card was touched: the same
 refusal on a real Gaudi build, where the report path runs through `SynapseError` and
 `gaudi_exec::post_accept` rather than a bare Python `ValueError` (boot the text-only ds41 preset
-at `-np 8`, POST one image request, expect a 500, the "refused by every rank" log line, and text
-still served). The temporary `..._for_now` test and `check_plan`'s old note are gone.
+at `-np 8`, POST one image request, expect a 400 `invalid_request_error` since decision 3, the
+"refused by every rank" log line, and text still served). The temporary `..._for_now` test and
+`check_plan`'s old note are gone.
+
+2026-11-24: the isolated request now gets its 400, not a 500 (decision 3). The vote is unchanged;
+`resin/server/distributed.py` passes `refused_step=True` for the `StepRefused` it caught, and the
+native actor's `fail_refused_requests` reports a refusal whenever the Engine's record names one.
+A fault still closes the group and still ends its clients with a 500. The card-session check above
+is the one thing left, and its expectation is now a 400.
 
 ## Notes for whoever picks this up
 

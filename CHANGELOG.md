@@ -39,10 +39,12 @@
   byte-identical repeat of the whole request: each added one hit per rank with no tower launch
   (goals/vision-tower/reports/counter-gap-1120.md).
 - **One bad request no longer ends a local server.** A runner that refuses a plan it already
-  accepted (a text-only build asked for an image) now fails only that step's requests with a 500,
-  and the server keeps listening: an in-flight client finishes and later requests succeed. The
-  refusal travels as the request IDs the Engine put back, not as a new error kind, and a failure
-  that does poison the Engine still stops the server, with a log line that says which happened.
+  accepted (a text-only build asked for an image) now fails only that step's requests with a 400
+  naming the refusal, and the server keeps listening: an in-flight client finishes and later
+  requests succeed. The refusal travels as the request IDs the Engine put back, not as a new error
+  kind, and the client is told it is the client's own error (`invalid_request_error`) because no
+  rank ran the request. A failure that does poison the Engine still stops the server and still ends
+  its clients with a 500, with a log line that says which happened.
   This covers a server that runs one local engine per model; the 8-card attention-DP layout is the
   next bullet (goals/vision-tower/14-post-accept-runner-error-kills-server.md).
 - **A refused step ends only its own requests on the 8-card layout too.** `wright -np 8` runs its
@@ -53,10 +55,10 @@
   it may have changed state; when every rank of the step declined the plan with a `ValueError` or
   `NotImplementedError` and no rank cast a fault (the class rule the native rank gate already
   used), the step isolates — each rank's Engine restores its own cohort, the requests of the
-  refused batch get a 500, the ranks stay in step, and the server keeps listening for everyone
-  else. A step that only some ranks refused, a device fault, and any post-accept failure still
-  close the group on every rank, as before
-  (`resin/backend/step_transport.py::all_ranks_refused`,
+  refused batch get a 400 that names the refusal, the ranks stay in step, and the server keeps
+  listening for everyone else. A step that only some ranks refused, a device fault, and any
+  post-accept failure still close the group on every rank, as before, and still end their
+  clients with a 500 (`resin/backend/step_transport.py::all_ranks_refused`,
   `goals/vision-tower/15-refusal-ends-the-8-card-server.md`).
 - **Published image examples.** `docs/vision-examples.md` publishes three example images with the
   exact request for each and the answer the pinned DeepSeek-V4.1-Flash vision build gave, plus a

@@ -1185,6 +1185,69 @@ async fn rejected_admission_is_a_client_error() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+#[tokio::test]
+async fn a_refused_step_ends_its_client_with_a_400_and_a_failure_with_a_500() {
+    // The two kinds of step failure a session can end a request with, at the wire. A refusal
+    // (StepFailureKind::Refused, GenerationEvent::Rejected) is the client's error; a failure
+    // (GenerationEvent::Error) is ours. `rejected_admission_is_a_client_error` covers the same
+    // mapping for a refusal at admission; this is the one a step's isolation sends, and it is what
+    // `fail_requests` now chooses between.
+    let refused_first = step_failure_router(true);
+    let refused_first_alone = step_failure_router(false);
+    for path in ["/v1/chat/completions", "/v1/responses", "/v1/messages"] {
+        let body = if path == "/v1/responses" {
+            json!({"model": "test-model", "input": "refuse", "max_output_tokens": 8})
+        } else {
+            json!({"model": "test-model", "messages": [{"role": "user", "content": "refuse"}], "max_tokens": 8})
+        };
+        let (status, value) = post_json(refused_first.clone(), path, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {value}");
+        assert_eq!(
+            value["error"]["message"], "the runner refused this request",
+            "{path}"
+        );
+        assert_eq!(value["error"]["type"], "invalid_request_error", "{path}");
+
+        // The same request, refused by no one, is a server failure: 500, and its own error type.
+        let (status, value) = post_json(refused_first_alone.clone(), path, body).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {value}");
+        assert_eq!(
+            value["error"]["message"], "the runner failed the step",
+            "{path}"
+        );
+        assert_eq!(
+            value["error"]["type"],
+            if path == "/v1/messages" {
+                "api_error"
+            } else {
+                "server_error"
+            },
+            "{path}"
+        );
+    }
+}
+
+/// A router that ends every request with one terminal step event and nothing else: the shape
+/// `Session::fail_requests` produces for a refused step and for a step that failed.
+fn step_failure_router(refused: bool) -> axum::Router {
+    let (jobs, mut receiver) = mpsc::channel::<GenerationJob>(32);
+    tokio::spawn(async move {
+        while let Some(job) = receiver.recv().await {
+            let event = if refused {
+                GenerationEvent::Rejected {
+                    message: "the runner refused this request".to_owned(),
+                }
+            } else {
+                GenerationEvent::Error {
+                    message: "the runner failed the step".to_owned(),
+                }
+            };
+            let _ = job.events.try_send(event);
+        }
+    });
+    router("test-model", jobs, RouteConfig::default(), None)
+}
+
 fn defaults_router() -> axum::Router {
     let (jobs, mut receiver) = mpsc::channel::<GenerationJob>(32);
     tokio::spawn(async move {

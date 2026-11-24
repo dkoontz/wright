@@ -282,9 +282,11 @@ own runner said it may have changed state
 fault, only when every rank declined the plan with a plain `ValueError` or
 `NotImplementedError` — the rule the native rank gate already applied — and no rank
 cast a fault. A refusal changes nothing anywhere, so each rank's Engine keeps the
-cohort it restored, that step's requests fail on their own, and the server keeps
-listening. A step only some ranks refused, a device fault, and any failure marked
-`_resin_post_accept` remain fatal on every rank, as before.
+cohort it restored, that step's requests fail on their own with HTTP 400
+`invalid_request_error` — the status of a request refused for its content, since no
+rank ran it — and the server keeps listening. A step only some ranks refused, a device
+fault, and any failure marked `_resin_post_accept` remain fatal on every rank, as
+before, and end their clients with HTTP 500.
 `resin/backend/step_transport.py::all_ranks_refused` is the single place that
 decides the verdict, and both step transports call it, so every rank of the domain
 composes one verdict from one table of votes. A step gate is a collective over the

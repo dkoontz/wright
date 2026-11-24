@@ -127,7 +127,7 @@ def get_json(base, path):
 
 
 def _post_status(base, body):
-    """The status of a POST, reading the whole response: 500 for an error response."""
+    """The status of a POST, reading the whole response: 400 for a refusal, 500 for a failure."""
     try:
         with post(base, body) as response:
             response.read()
@@ -323,7 +323,10 @@ def test_actor_failure_stops_listener_and_propagates_from_serve():
 def test_a_refused_step_fails_only_its_own_requests_and_the_actor_survives():
     # The retryable class raised from inside a step (a plan the runner will not serve: it
     # promises that nothing changed). The Engine puts the step's rows back and stays healthy, so
-    # the actor fails that request alone and keeps its listener and its other clients.
+    # the actor fails that request alone and keeps its listener and its other clients. Failing it
+    # alone means answering it too: a step the Engine refused is the client's own error, so the
+    # status is a 400, the same one an admission refusal carries, and not a 500 that blames the
+    # server for a request it chose not to run.
     class PlanRefusingRunner(Runner):
         def __init__(self) -> None:
             super().__init__()
@@ -355,7 +358,7 @@ def test_a_refused_step_fails_only_its_own_requests_and_the_actor_survives():
             assert json.load(response)["choices"][0]["message"]["content"] == "ok"
         with pytest.raises(urllib.error.HTTPError) as caught:
             post(base, request_body("boom"))
-        assert caught.value.code == 500
+        assert caught.value.code == 400
         assert "no vision tower" in caught.value.read().decode()
         assert runner.refused.wait(timeout=2)
         # The actor, its listener and the Engine all outlive the refused step.
@@ -399,7 +402,7 @@ def test_a_refused_step_does_not_retry_the_refused_request_forever():
         for _ in range(3):
             with pytest.raises(urllib.error.HTTPError) as caught:
                 post(base, request_body("boom"))
-            assert caught.value.code == 500
+            assert caught.value.code == 400
             caught.value.close()
         # A refused row returns to the scheduler: the actor must retire it, or the
         # next step refuses again and the server spins on the same request.
@@ -453,6 +456,7 @@ def test_a_refused_step_leaves_a_running_request_streaming_to_its_client():
         _port,
     ):
         results = []
+        refused_results = []
         streaming = threading.Thread(
             target=lambda: results.append(
                 _post_status(base, request_body("fast", stream=True, max_tokens=400))
@@ -462,7 +466,7 @@ def test_a_refused_step_leaves_a_running_request_streaming_to_its_client():
         streaming.start()
         assert runner.decoding.wait(timeout=5), "the streaming request never decoded"
         refused = threading.Thread(
-            target=lambda: _post_status(base, request_body("boom")),
+            target=lambda: refused_results.append(_post_status(base, request_body("boom"))),
             daemon=True,
         )
         refused.start()
@@ -472,6 +476,9 @@ def test_a_refused_step_leaves_a_running_request_streaming_to_its_client():
         streaming.join(timeout=20)
         assert not streaming.is_alive()
         assert results == [200], results
+        # The isolation that answers the refused client with its own 400 changed nothing about the
+        # client beside it: the refusal ends one request, and the status of the other is a 200.
+        assert refused_results == [400], refused_results
         assert thread.is_alive()
         assert server.running
         assert not engine.poisoned

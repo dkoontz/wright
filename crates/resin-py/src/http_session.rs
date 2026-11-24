@@ -24,6 +24,22 @@ use resin_recipe::{AttributedEvent, Event as ParsedEvent, FinishReason as Parser
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 use tokio::sync::mpsc;
 
+/// Why [`Session::fail_requests`] ends its requests: the Engine refused the step they were in,
+/// or something failed. The two reach the client as different HTTP statuses — a refusal is the
+/// client's own error (400 `invalid_request_error`), a failure is ours (500 `server_error`) — and
+/// the caller names which it saw, because only the caller knows: the Engine records a refusal by
+/// `ErrorKind::Rejected` (`resin_core::engine::EngineCore::complete_step_with`) and a coordinated
+/// driver knows it from the step's own `StepRefused` (`resin.server.distributed`). Neither decides
+/// from a message text or an exception type here: the Engine and the gate's vote have decided.
+pub(crate) enum StepFailureKind {
+    /// Every rank refused the step's plan with no state changed: `ErrorKind::Rejected` for one
+    /// Engine, `resin.backend.distributed.StepRefused` for a coordinated step.
+    Refused,
+    /// The step failed. The Engine is poisoned or its resources are quarantined, so the serving
+    /// path ends its actor as well as these clients.
+    Fault,
+}
+
 fn into_http(event: ParsedEvent) -> GenerationEvent {
     match event {
         ParsedEvent::ReasoningDelta { delta } => GenerationEvent::ReasoningDelta(delta),
@@ -590,12 +606,18 @@ impl Session {
     pub fn cancel_disconnected(&mut self) -> Result<(), String> {
         cancel_disconnected(&self.engine, &mut self.active)
     }
-    /// Fail the requests named by `refused` (engine request IDs) with a terminal error, and
-    /// cancel each one's Engine lease: the Engine put those rows back on its scheduler when its
+    /// Fail the requests named by `refused` (engine request IDs) with a terminal event of `kind`,
+    /// and cancel each one's Engine lease: the Engine put those rows back on its scheduler when its
     /// runner refused the step, and a row this session did not retire would be dispatched, and
     /// refuse, again forever. Requests of other steps and other clients are untouched. Returns
-    /// how many of the named requests this session had to end.
-    pub fn fail_requests(&mut self, refused: &[u64], message: &str) -> Result<usize, String> {
+    /// how many of the named requests this session had to end. See [`StepFailureKind`] for what
+    /// `kind` decides.
+    pub fn fail_requests(
+        &mut self,
+        refused: &[u64],
+        kind: StepFailureKind,
+        message: &str,
+    ) -> Result<usize, String> {
         let mut ended = 0;
         for request_id in refused {
             let Some(request) = self.active.remove(request_id) else {
@@ -604,14 +626,25 @@ impl Session {
                 continue;
             };
             ended += 1;
+            let refused = matches!(kind, StepFailureKind::Refused);
             log::warn!(
                 target: HTTP,
-                "{}: failed after {} tokens: {message}",
+                "{}: {} after {} tokens: {message}",
                 request.log_id,
+                if refused { "refused" } else { "failed" },
                 request.output_tokens
             );
-            let _ = request.events.try_send(GenerationEvent::Error {
-                message: message.to_owned(),
+            // A refusal ends the request with the client's own status, and a failure with ours.
+            // `Refused` is what an HTTP receiver turns into 400 `invalid_request_error`, and what
+            // `process` and the routers below treat as terminal.
+            let _ = request.events.try_send(if refused {
+                GenerationEvent::Rejected {
+                    message: message.to_owned(),
+                }
+            } else {
+                GenerationEvent::Error {
+                    message: message.to_owned(),
+                }
             });
             // The client has its terminal event, so a lease that cannot be retired because the
             // Engine is closing must not end the actor. A cancel that poisons the Engine (its
@@ -640,12 +673,20 @@ impl Session {
         Ok(ended)
     }
     /// End the requests of the step the runner just refused with the Engine intact, as
-    /// [`Session::fail_requests`], for the IDs the Engine itself recorded. Returns the requests
-    /// the Engine refused, and how many of them this session ended.
+    /// [`Session::fail_requests`] with [`StepFailureKind::Refused`], for the IDs the Engine itself
+    /// recorded. Returns the requests the Engine refused, and how many of them this session ended.
+    ///
+    /// The Engine's own record is the only evidence this path uses. It fills that record
+    /// (`refuse_step`, `crates/resin-core/src/engine.rs`) on the one branch that classified the
+    /// step's error as `ErrorKind::Rejected` and restored its cohort, and clears it on every other
+    /// branch — a new step, a quarantine, a poison — so a non-empty drain is the Engine's word
+    /// that this step was refused, and an empty drain is its word that it was not. That is why
+    /// this takes no message-derived flag, and why the actor reads `0` back and stops the server
+    /// (`crates/resin-py/src/http.rs`).
     pub fn fail_refused_requests(&mut self, message: &str) -> Result<(usize, usize), String> {
         let refused =
             Python::attach(|py| self.engine.bind(py).borrow_mut().take_refused_requests());
-        let ended = self.fail_requests(&refused, message)?;
+        let ended = self.fail_requests(&refused, StepFailureKind::Refused, message)?;
         Ok((refused.len(), ended))
     }
     pub fn process(&mut self, tokens: Vec<TokenEvent>) -> Result<(), String> {
@@ -1221,7 +1262,15 @@ impl SessionCore {
             while let Ok(event) = receiver.try_recv() {
                 finished |= matches!(
                     event,
-                    GenerationEvent::Finished { .. } | GenerationEvent::Error { .. }
+                    GenerationEvent::Finished { .. }
+                        | GenerationEvent::Error { .. }
+                        // A refusal is as terminal as an error: it ends the request, with its own
+                        // 400. Left out of this set, the entry survives the round, the
+                        // closed-receiver branch below adds a second, spurious terminal event to
+                        // the same packet, and the peer's router keeps counting a request whose
+                        // lease is already retired. A client sees only the first of the two, since
+                        // every receiver stops at its first terminal event.
+                        | GenerationEvent::Rejected { .. }
                 );
                 output.push((id.clone(), event));
             }
@@ -1255,9 +1304,10 @@ impl SessionCore {
     pub(crate) fn fail_requests(
         &mut self,
         refused: &[u64],
+        kind: StepFailureKind,
         message: &str,
     ) -> Result<usize, String> {
-        self.session.fail_requests(refused, message)
+        self.session.fail_requests(refused, kind, message)
     }
 
     pub(crate) fn active_count(&self) -> usize {
@@ -1320,13 +1370,22 @@ impl NativeHttpSession {
             .collect();
         self.core().process(events).map_err(PyRuntimeError::new_err)
     }
-    /// Give each of these engine request IDs a terminal error, and retire its lease. A
-    /// coordinated driver calls this for the requests its Engine put back after every rank
-    /// refused the step, so that the batch fails alone and the server keeps serving. Returns how
-    /// many of them this session had to end. See `Session::fail_requests`.
-    fn fail_requests(&self, ids: Vec<u64>, message: &str) -> PyResult<usize> {
+    /// Give each of these engine request IDs a terminal event, and retire its lease. A
+    /// coordinated driver calls this for the requests its Engine put back after every rank refused
+    /// the step, so that the batch fails alone and the server keeps serving: pass
+    /// `refused_step=True` for that, which ends each client with a 400, the status of a request
+    /// refused for its own content. Left `False`, each client gets the 500 of any other step
+    /// failure. `StepFailureKind` records the two, and only the caller knows which it saw. Returns
+    /// how many of them this session had to end. See `Session::fail_requests`.
+    #[pyo3(signature = (ids, message, *, refused_step = false))]
+    fn fail_requests(&self, ids: Vec<u64>, message: &str, refused_step: bool) -> PyResult<usize> {
+        let kind = if refused_step {
+            StepFailureKind::Refused
+        } else {
+            StepFailureKind::Fault
+        };
         self.core()
-            .fail_requests(&ids, message)
+            .fail_requests(&ids, kind, message)
             .map_err(PyRuntimeError::new_err)
     }
     fn close(&self) -> PyResult<()> {

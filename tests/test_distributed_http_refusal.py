@@ -123,13 +123,17 @@ def test_a_refused_step_fails_only_its_own_requests_on_the_coordinated_server(tm
     # native rank gate already reads a peer's `ValueError`/`NotImplementedError` as a step all
     # ranks refused (`crates/resin-py/src/gaudi_ranks.rs`). Both ranks reach that verdict from the
     # same plan, so the domain gate votes a refusal and neither Engine poisons: the requests of
-    # the refused batch end with a 500, and the clients of the other steps keep their answers.
+    # the refused batch end with a 400 naming the refusal, and the clients of the other steps keep
+    # their answers.
     context, base = _serve(tmp_path, "refusal")
     try:
+        # The client of the refused step gets a 400, not a 500: every rank refused the plan, so no
+        # rank changed any state, and the request failed for its own content. The vote is what
+        # decides, and `resin/server/distributed.py` says so to the session with `refused_step=True`.
         with pytest.raises(urllib.error.HTTPError) as refused:
             _post(base, 1, content="explode")
-        assert 500 <= refused.value.code < 600
-        refused.value.read()
+        assert refused.value.code == 400, refused.value.code
+        assert json.load(refused.value)["error"]["type"] == "invalid_request_error"
 
         # The server kept listening: a later request completes, and did so without the ranks
         # closing (asserted on the records below, after the harness shutdown).
