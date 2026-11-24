@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Known limit: images past one step's aligner region are dropped.** The region holds 1024 rows
+  and a request's images stack into it. An image that starts at or past row 1024 is not merged at
+  all: its span takes an earlier image's rows, so the answer describes the wrong image. An image
+  that only just reaches into the region reads less reliably than one that fits. The request still
+  succeeds, and the first images of a conversation are always correct, which makes this look like
+  "vision works for the first image only". Measured: 6 images of 100 x 100 fit in one request and
+  the 8th's content never arrives; 2 of 1280 x 800 fit and the 3rd does not. One image per request
+  is unaffected. `scripts/probe_vision_turns.py --ask-index` reproduces it
+  (goals/vision-tower/17-refuse-a-request-past-the-aligner-region.md).
+- **Known limit: the vision buffers are not counted in the KV reserve.** The vision tower's device
+  buffers (298 MiB per rank at 1024 aligner rows) draw on `workspace_reserve` without being part of
+  it, so the memory held back for workspaces is short by that much and nothing checks that vision
+  fits. Raising the region's row count costs 200 KiB per row per rank with no accounting, and if it
+  no longer fits, start-up fails with a malloc error after the weight upload rather than a message
+  naming the numbers. No behaviour changes at the shipped configuration
+  (goals/vision-tower/18-vision-memory-is-not-in-the-reserve.md).
 - **DeepSeek-V4.1-Flash answers a question about one image.** The Gaudi runner runs the checkpoint's
   vision tower (the 32-block ViT and the 3 x 3 aligner) on the cards, and the embedding graph merges
   the aligner's rows into the prompt. The `deepseek_v41-gaudi2` preset now accepts images, and one

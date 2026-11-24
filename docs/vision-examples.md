@@ -102,6 +102,20 @@ aligner-row cache and answers faster (about 0.6 s for these images), while
 `resin:vision_cache_hits_total` advances and `resin:vision_images_total` stays
 put. Read [metrics](metrics.md) for these counters.
 
+## One request has a row limit
+
+One step's aligner region holds 1024 rows, and a request's images stack into it.
+An image that starts past row 1024 is not merged at all, and its span takes the
+rows of an earlier image: the answer then describes the wrong image, and the
+request still succeeds. An image that only just reaches into the region reads
+less reliably than one that fits. The four examples above fit. A request that
+carries several screenshots can pass the limit: 6 images of 100 x 100 fit and the
+8th's content never arrives; 2 of 1280 x 800 fit and the 3rd does not. One image
+per request always fits, because one image's geometry is capped at 1024 rows. To
+check a server's limit and see which image an answer describes, run
+`scripts/probe_vision_turns.py --ask-index`; the diagnosis is in
+[the aligner region cap](../goals/vision-tower/reports/aligner-region-cap.md).
+
 ## Evidence
 
 Every answer above is the raw `choices[0].message.content`, copied verbatim from

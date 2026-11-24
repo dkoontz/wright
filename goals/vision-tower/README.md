@@ -69,6 +69,8 @@ model. `/v1/models` reports it as `supports_vision`.
 - [13-vision-with-drafting-on](13-vision-with-drafting-on.md) — As a server operator, I want vision to work with speculative decoding on, so that one server gives both images and text speed. Requires: #2
 - [14-post-accept-runner-error-kills-server](14-post-accept-runner-error-kills-server.md) — As a server operator, I want one bad request to fail only that request, so that other clients keep their answers. Found during story 04 work; no story owns it yet.
 - [15-refusal-ends-the-8-card-server](15-refusal-ends-the-8-card-server.md) — As a server operator, I want one bad image request to fail only that request on the serving layout, so that the other clients of an 8-card server keep their answers. Found while implementing #14; the collective step vote needs a refusal bit.
+- [17-refuse-a-request-past-the-aligner-region](17-refuse-a-request-past-the-aligner-region.md) — As an app developer, I want a request whose images exceed one step's aligner region to be refused clearly, so that I get no silent wrong answer. Found 2026-11-22 testing several screenshots in one conversation; the story carries the measurements and the measurement traps that first overstated the limit. Requires: #2
+- [18-vision-memory-is-not-in-the-reserve](18-vision-memory-is-not-in-the-reserve.md) — As a server operator, I want the vision buffers counted in the reserve they draw on, so that raising the aligner region fails with numbers instead of a malloc error after the weights load. Found 2026-11-22 working out what story 17's "grow the region" option would cost. Requires: #2
 
 ## Out of scope
 

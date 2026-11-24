@@ -1,0 +1,10 @@
+turn  1  number  expect       14  status 200  correct    answer '14'  prompt 206  images +0  hits +0  tower +0.00s  wall 0.70s
+turn  2  number  expect        3  status 200  correct    answer '3'  prompt 206  images +0  hits +16  tower +0.00s  wall 0.69s
+turn  3  number  expect       27  status 200  correct    answer '27'  prompt 206  images +0  hits +0  tower +0.00s  wall 0.80s
+turn  4  number  expect        9  status 200  correct    answer '9'  prompt 206  images +0  hits +16  tower +0.00s  wall 0.69s
+turn  5  number  expect       41  status 200  correct    answer '41'  prompt 206  images +0  hits +0  tower +0.00s  wall 0.70s
+turn  6  number  expect        7  status 200  correct    answer '7'  prompt 206  images +0  hits +16  tower +0.00s  wall 0.80s
+turn  7  number  expect       33  status 200  correct    answer '33'  prompt 206  images +0  hits +0  tower +0.00s  wall 0.80s
+turn  8  number  expect        2  status 200  correct    answer '2'  prompt 206  images +16  hits +0  tower +1.04s  wall 0.80s
+8/8 turns correct for the number question
+server: http://192.168.50.25:8083/v1/chat/completions

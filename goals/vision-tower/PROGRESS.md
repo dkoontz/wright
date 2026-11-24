@@ -3,6 +3,85 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-22 — Story 18 opened: vision memory is not in the reserve (cos)
+
+Story 17's other option is to grow the aligner region. Working out what that costs found a second
+defect with no story: `workspace_reserve` (`deepseek_v41/model.py:533`) is `max(3 GiB, a
+context-scaled term)` and has no vision term, while `VisionTower` allocates its buffers *after* the
+KV arena has been sized from that reserve (`model.py:474` then `model.py:487`). Both come from the
+same pool (`synDeviceMalloc`), so the region's memory is taken from the KV cache by luck rather
+than by accounting.
+
+The vision cost is `V(MAXLL) = 103,219,200 + 204,800 * MAXLL` bytes per rank. At the shipped
+context (262144, so `kmax = 266240`) the reserve is 3.3125 GiB, and vision is 298 MiB of it (8.8%),
+498 MiB at 2048 rows (14.7%), and 3298 MiB at 16384 (97.2%). The reserve is subtracted before the
+arena in every fit path, so the defect is not that vision steals the cache; it is that the budget
+the operator believes in is short by 298 MiB, and that nothing checks vision against the reserve.
+The failure when it does not fit is a `SynapseError` from `rg_malloc` raised after the weight
+upload, which this file itself calls 21 minutes (`model.py:558`).
+
+Three facts came out of the analysis and are recorded in the story. `MAXLL = TMAX = 2048` is the
+most **one request** can need, because its image tokens are capped at `max_batch_tokens` and an
+image's columns always exceed its rows. That bound does not generalise to a batch, and the first
+draft of the story wrongly said it did: `build_step` carries one payload per selected request
+(`engine.rs:2741`) and `_forward_vision` packs all of their images into the one region, so per-step
+demand is a sum over concurrent requests — 64 concurrent 1280 x 800 screenshots want 39680 rows
+(7.8 GiB per rank). So 2048 is a defensible starting value rather than a proof of safety, and the
+sum is what `V(MAXLL)` has to cover.
+
+Second, a bigger region does **not** fix story 17: `meta()` restacks every image of the request each
+step, decode included, so 2048 rows buys 12 images at 100 x 100 or 3 at 1280 x 800, then the same
+defect returns. The two stories are independent and both needed.
+
+Third, growing the region on demand is not a straightforward follow-up, so the approach is under
+research and story 18 does not choose one. The constraints any approach inherits are recorded there:
+the region is one permanent malloc whose size is also pinned on the followers' host copies on 8
+ranks, and the size reaches `Graph.identity()`, so each size needs its own recipe set against a
+20-30 minute boot of 352 recipes. Separately, the tower degrades as one grid grows (672 x 672 reads
+6/8 where 700 x 700 reads 8/8, both single-image), which bounds the goal itself rather than any
+implementation.
+
+Story 18 takes the reserve term plus the start-up check `qwen3_5/model.py:617-619` already has.
+Story 17 was updated to own the half that belongs at admission: its refusal message must name the
+rows needed, the limit, and that the limit is per step.
+
+## 2026-11-22 — Story 17 opened: a request past the aligner region drops image rows (cos)
+
+Testing the running Typhon vision server with one 100 x 100 image per turn found a silent wrong
+answer rather than a failure. A step's aligner region holds 1024 rows (`MAXLL`); a request's images
+stack into it. The rows past 1024 never reach the merge kernel, so those images answer from the rows
+already in the region, which are an earlier image's. Every request is HTTP 200, so nothing but the
+answer shows it.
+
+Measured with a new probe, `scripts/probe_vision_turns.py` (tests in
+`tests/test_probe_vision_turns.py`), against `http://192.168.50.25:8083/v1`:
+
+- Six 100 x 100 images read correctly in one request and the seventh reads about half the time; the
+  eighth's content never arrives. Two 1280 x 800 screenshots fit and the third does not. The limit
+  is a row count, not an image count: 1024 rows of aligner output per step, and 100 x 100 takes 169
+  rows while 1280 x 800 takes 620.
+- One image per request (`--independent`) passes at every size, so the defect needs a request whose
+  images together exceed the region. Turn boundaries and the align cache are not involved.
+
+Three measurement traps produced wrong limits first. The first probe gave image k the number k and
+asked "what number is in image k", so a conversation that had stopped reading images graded itself
+correct by copying the digit from the question. Then a cycle of labels (2, 3, 4, ...) was guessable
+for the same reason; the probe now uses shuffled, non-monotonic labels with no label equal to its
+own position. The second trap: one wrong answer cannot separate "image dropped" from "digit
+misread" (a blocky 3 came back as 37), so the decisive test varies only one image's number and
+checks that the answer follows it. The third: each image size needs its own `n = 1` baseline, because
+672 x 672 reads 6/8 even with one image, so 6/8 there is normal rather than a partial failure.
+
+The first two traps inflated the limit: the corrected sweep gives 2 x 1280 x 800 rather than 4, and
+6 x 100 x 100 rather than 7. The edge is not a cliff either — an image just inside the region reads
+exactly as well as one with its own region (700 x 700, 157 of 289 rows inside, 8/8), one that barely
+reaches reads about half as often, and one with no rows inside reads nothing.
+
+Story 17 asks for the cap to move to admission, where the row count is known before planning and a
+refusal costs only that request. The story carries the problem, the testing method and the
+acceptance criteria; diagnosis is in [reports/aligner-region-cap.md](reports/aligner-region-cap.md)
+and the evidence in `evidence/aligner-region-1122/`.
+
 ## 2026-11-22 — Story 15 merged after review; all 15 stories done (coordinator)
 
 The coordinator merged worker 29's diff byte for byte (19 files + 2 new). The review read every

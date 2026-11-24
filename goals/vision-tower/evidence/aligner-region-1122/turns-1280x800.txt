@@ -1,0 +1,11 @@
+turn  1  number  expect       14  status 200  correct    answer '14'  prompt 664  images +8  hits +0  tower +2.59s  wall 4.08s
+turn  2  number  expect        3  status 200  correct    answer '3'  prompt 1311  images +16  hits +16  tower +5.18s  wall 6.67s
+turn  3  number  expect       27  status 200  wrong      answer '3'  prompt 1958  images +16  hits +16  tower +5.18s  wall 10.20s
+turn  4  number  expect        9  status 200  wrong      answer '3'  prompt 2605  images +24  hits +24  tower +7.78s  wall 11.60s
+  image  1  expect       14  got '14'  correct   (names image 1)
+  image  2  expect        3  got '3'  correct   (names image 2)
+  image  3  expect       27  got '3'  wrong     (names image 2)
+  image  4  expect        9  got '4'  wrong     
+2/4 turns correct for the number question
+server: http://192.168.50.25:8083/v1/chat/completions
+2/4 images correct when asked by position
