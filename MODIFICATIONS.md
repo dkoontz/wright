@@ -41,6 +41,7 @@ Resin's `LICENSE` file held the Apache License 2.0. Wright moved that text, unch
 - `crates/resin-py/src/http_distributed.rs`
 - `crates/resin-py/src/http_session.rs`
 - `crates/resin-py/src/lib.rs`
+- `crates/resin-py/src/media_preprocess.rs`
 - `crates/resin-py/src/metrics.rs`
 - `crates/resin-py/src/output.rs`
 - `crates/resin-py/src/recipe.rs`
@@ -50,6 +51,7 @@ Resin's `LICENSE` file held the Apache License 2.0. Wright moved that text, unch
 - `crates/resin-recipe/src/deepseek.rs`
 - `crates/resin-recipe/src/glm.rs`
 - `crates/resin-recipe/src/lib.rs`
+- `crates/resin-recipe/src/media/deepseek.rs`
 - `crates/resin-recipe/src/qwen.rs`
 - `crates/resin-recipe/src/recipe.rs`
 - `deploy/README.md`

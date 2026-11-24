@@ -82,6 +82,10 @@ Image 2: <background color>, <text>
 The answer names each image separately, in request order. A server that answers
 only one image for a two-image request fails this example.
 
+Each example fits one step's aligner region, which holds 1024 rows. Examples 1 to 3
+carry one image each, and example 4 carries 484 rows. [How many images one request
+can carry](#how-many-images-one-request-can-carry) gives the rule and the counts.
+
 ## How to re-run and judge
 
 1. Serve the model, then run `uv run scripts/check_server.py URL --image
@@ -102,19 +106,43 @@ aligner-row cache and answers faster (about 0.6 s for these images), while
 `resin:vision_cache_hits_total` advances and `resin:vision_images_total` stays
 put. Read [metrics](metrics.md) for these counters.
 
-## One request has a row limit
+## How many images one request can carry
 
-One step's aligner region holds 1024 rows, and a request's images stack into it.
-An image that starts past row 1024 is not merged at all, and its span takes the
-rows of an earlier image: the answer then describes the wrong image, and the
-request still succeeds. An image that only just reaches into the region reads
-less reliably than one that fits. The four examples above fit. A request that
-carries several screenshots can pass the limit: 6 images of 100 x 100 fit and the
-8th's content never arrives; 2 of 1280 x 800 fit and the 3rd does not. One image
-per request always fits, because one image's geometry is capped at 1024 rows. To
-check a server's limit and see which image an answer describes, run
-`scripts/probe_vision_turns.py --ask-index`; the diagnosis is in
-[the aligner region cap](../goals/vision-tower/reports/aligner-region-cap.md).
+One step's aligner region holds 1024 rows, and the images of a request stack into it in request
+order. Size a request by its rows, not by its image count. The limit applies to one step, because
+the engine rewrites the region every step. It is the checkpoint's own `max_image_tokens`. One
+image always fits, at any shape. An overflow is always a sum over the request's images.
+
+One image fills `ceil(n_h / 3) * ceil(n_w / 3)` rows. `(n_h, n_w)` is its patch grid, after the
+geometry in [the pinned vision build](deepseek-vision-build.md). The engine enlarges an image
+whose area falls under 544 x 544 (295,936 pixels) to that area, and shrinks an image that would
+fill more than 1024 rows. Otherwise the patch grid holds one patch per 14 pixels, so an image of
+W x H pixels fills `ceil(W / 42) * ceil(H / 42)` rows.
+
+| Image | Rows | Most images of this size in one request |
+|---|---|---|
+| 100 x 100 (scaled up to 544 x 544) | 169 | 6 |
+| 560 x 560 | 196 | 5 |
+| 630 x 630 | 225 | 4 |
+| 672 x 672 | 256 | 4, which is 1024 rows exactly |
+| 700 x 700 | 289 | 3 |
+| 840 x 840 | 400 | 2 |
+| 1280 x 800 | 620 | 1 |
+| 896 x 448 (`red42.png`, `blue99.png`) | 242 | 4 |
+| 1024 x 768 (`page.png`) | 475 | 2 |
+
+The server refuses a request past the limit with HTTP 400 and `invalid_request_error`, before it
+does any card work. The message names both numbers, so one pass fixes the request:
+
+```json
+{"error": {"type": "invalid_request_error", "message": "the request's images need 1280 aligner rows in one step, and one step's aligner region holds 1024 rows (max_image_tokens). The engine rewrites the region every step, so one image always fits and several images stack their rows. Send fewer images per request."}}
+```
+
+The count is the rows of one request, so a conversation that resends its images counts them
+again on each turn. Run `scripts/probe_vision_turns.py --ask-index` to see what a conversation
+asks of the region. Earlier builds answered such a request with HTTP 200 and wrong content,
+because rows past the region took the place of an earlier image.
+[The measurements](../goals/vision-tower/reports/aligner-region-cap.md) record that behavior.
 
 ## Evidence
 

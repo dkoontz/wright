@@ -458,6 +458,9 @@ pub(crate) struct NativeRecipe {
     id: u64,
     stop_token_ids: OnceLock<Vec<u32>>,
     media_config: Option<MediaConfig>,
+    /// The DeepSeek recipe's aligner-row limit, from its `align_rows` param. `None` for every
+    /// other recipe, which has no aligner region to fill.
+    align_row_limit: Option<usize>,
     media_preparation_cache: Mutex<media_preprocess::PreparationCache>,
 }
 impl NativeRecipe {
@@ -577,6 +580,18 @@ impl NativeRecipe {
                 }
                 Some(prepared)
             };
+            // Rows the aligner region cannot hold never reach the merge kernel, and the image
+            // there answers from another image's rows while the request still succeeds. Refuse
+            // them here, before any card work, on the cached path as well as the fresh one.
+            if let (Some(limit), Some(rows)) = (
+                self.align_row_limit,
+                preparation
+                    .as_ref()
+                    .and_then(|prepared| prepared.align_rows()),
+            ) {
+                resin_recipe::media::deepseek::check_align_rows(rows, limit)
+                    .map_err(recipe_error)?;
+            }
             let prompt = self.recipe.render(&request).map_err(recipe_error)?;
             let expansions = preparation
                 .as_ref()
@@ -756,6 +771,7 @@ pub(crate) fn get_native_recipe(
         .map(|kwargs| depythonize::<Map<String, Value>>(kwargs))
         .transpose()?
         .unwrap_or_default();
+    let mut align_rows = None;
     let recipe: Box<dyn resin_recipe::Recipe> = match name {
         "gpt_oss" => {
             if params
@@ -774,10 +790,13 @@ pub(crate) fn get_native_recipe(
                 params,
             )?))
         }
-        "deepseek_v41" => Box::new(
-            resin_recipe::deepseek::DeepSeekV41Recipe::new(recipe_params(params)?)
-                .map_err(recipe_error)?,
-        ),
+        "deepseek_v41" => {
+            let params: resin_recipe::deepseek::DeepSeekV41RecipeParams = recipe_params(params)?;
+            // The recipe owns the limit, so an engine whose aligner region holds more rows can
+            // pass its own number and the admission check moves with it.
+            align_rows = Some(params.align_rows());
+            Box::new(resin_recipe::deepseek::DeepSeekV41Recipe::new(params).map_err(recipe_error)?)
+        }
         "glm5_3_flash" => Box::new(resin_recipe::glm::Glm53FlashRecipe::new(recipe_params(
             image_processor_params(tokenizer, params)?,
         )?)),
@@ -826,6 +845,7 @@ pub(crate) fn get_native_recipe(
         id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         stop_token_ids: stop_token_ids.map(OnceLock::from).unwrap_or_default(),
         media_config,
+        align_row_limit: align_rows,
         media_preparation_cache: Mutex::default(),
     })
 }

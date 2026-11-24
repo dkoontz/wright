@@ -290,6 +290,28 @@ pub struct DeepSeekV41RecipeParams {
     pub vision_config: Option<crate::media::deepseek::Config>,
     #[serde(skip_serializing)]
     pub image_token_id: Option<u32>,
+    /// The aligner rows one step can hold: the rows of every image that a step packs, summed.
+    /// A request whose images need more is refused at admission. Defaults to the media
+    /// config's `max_image_tokens`, the checkpoint's own limit and the row count the Gaudi
+    /// engine's `MAXLL` region holds, so one image always fits and several images stack.
+    /// Construction-only: it is never a rendering option.
+    #[serde(skip_serializing)]
+    pub align_rows: Option<usize>,
+}
+
+impl DeepSeekV41RecipeParams {
+    /// The aligner rows one step can hold, which the admission check refuses against. The
+    /// checkpoint's own `max_image_tokens` is the default: one image's geometry is capped at
+    /// exactly that many rows, and the Gaudi engine sizes its aligner region from the same
+    /// number, so an engine that moves its region moves this limit with it.
+    pub fn align_rows(&self) -> usize {
+        self.align_rows.unwrap_or(
+            self.vision_config
+                .clone()
+                .unwrap_or_default()
+                .max_image_tokens,
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -625,6 +647,53 @@ mod tests {
                 .unwrap()
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn align_rows_defaults_to_the_media_config_and_can_be_given() {
+        // The default is the media config's own max_image_tokens, which is the row count the
+        // Gaudi engine's aligner region holds. tests/test_aligner_region_admission.py keeps
+        // vision.py's MAXLL equal to it, so neither number can move alone.
+        let params: DeepSeekV41RecipeParams =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(
+            params.align_rows(),
+            crate::media::deepseek::Config::default().max_image_tokens
+        );
+        assert_eq!(params.align_rows(), 1024);
+        let params: DeepSeekV41RecipeParams = serde_json::from_value(serde_json::json!({
+            "vision_config": {"max_image_tokens": 1664}
+        }))
+        .unwrap();
+        assert_eq!(params.align_rows(), 1664);
+        // a runner whose region differs from the checkpoint's number names it at construction
+        let params: DeepSeekV41RecipeParams = serde_json::from_value(serde_json::json!({
+            "vision_config": {"max_image_tokens": 1664},
+            "align_rows": 1024
+        }))
+        .unwrap();
+        assert_eq!(params.align_rows(), 1024);
+    }
+
+    #[test]
+    fn params_keep_their_serde_rules() {
+        // align_rows is construction-only: serialized params must not carry it as a rendering
+        // option, and the struct still refuses a name it does not know.
+        let value = serde_json::to_value(DeepSeekV41RecipeParams::default()).unwrap();
+        assert!(value.get("align_rows").is_none(), "{value}");
+        assert!(value.get("vision_config").is_none(), "{value}");
+        assert!(
+            serde_json::from_value::<DeepSeekV41RecipeParams>(
+                serde_json::json!({"align_row": 1024})
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<DeepSeekV41RecipeParams>(
+                serde_json::json!({"align_rows": 1024})
+            )
+            .is_ok()
         );
     }
 }
