@@ -35,6 +35,7 @@ from resin_models_gaudi.deepseek_v41.model import (
     DeepSeekV41Gaudi,
 )
 from resin_models_gaudi.deepseek_v41.native import build_executor
+from resin_models_gaudi.deepseek_v41.vision import MAXLL, region_rows
 from resin_models_gaudi.loading.progress import info
 
 PREFILL_CHUNK_SIZE = TMAX
@@ -317,6 +318,17 @@ class DeepSeekV41GaudiRunner:
         # tower counts its own work (story 11) and answers a repeated image from its align cache
         # with one copy, which the metrics show as a cache hit and no tower time (story 07).
         if any(image is not None for image in plan.media):
+            # Story 18: the region is one buffer that the step's images stack into, and a step batches
+            # several requests, so the bound is the rows they add up to, never one request's rows.
+            # Admission sees one request at a time and cannot compute the sum; this is the one place
+            # that sees the whole step. Refuse before the tower runs, so a refused step launches
+            # nothing and changes nothing (story 14, story 15), and name the two counts.
+            rows = region_rows(plan.media)
+            if rows > MAXLL:
+                raise ValueError(
+                    f"the step's images need {rows} aligner rows, past the "
+                    f"{MAXLL} the vision region holds"
+                )
             # one launch per image, each writing its own region rows (story 04 keeps them distinct)
             meta = self.model.vision.run(plan.media)
             self.executor.set_media(meta, self.model.vision.snapshot(meta))
