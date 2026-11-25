@@ -353,7 +353,13 @@ class VisionTower:
         """Put every image of a plan's media into its own region rows, and return the fill's media
         rows (story 04: one request's images stay distinct; the launches are serial, so the shared
         patch and rope scratch needs no per-image copy). A repeat of an earlier image reuses its
-        staged rows and skips the tower (story 07); ``cache_counts`` shows the hits."""
+        staged rows and skips the tower (story 07); ``cache_counts`` shows the hits.
+
+        Story 18: this is the only Python that writes the aligner region, and
+        ``DeepSeekV41GaudiRunner._forward_vision`` is this file's only caller, so the step that
+        reaches an image's rows is the step that can pass the region's end. It checks that first
+        (``_check_region``, which also covers the runner's ``enqueue``); a step whose rows add up
+        past ``MAXLL`` is refused, never clamped."""
         meta = self.meta(media)
         images = media_images(media)
         for image, (_, _, _, base) in zip(images, meta, strict=True):

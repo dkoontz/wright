@@ -19,7 +19,9 @@
   with a `MemoryError` naming both figures, before the weight upload rather than 20 minutes into it
   with a malloc error. A step's images are now checked against the region as a sum over every
   request of the step, which is what the region holds, so a step that overflows it together fails
-  its own requests instead of merging an earlier image's rows. That turns a wrong answer into a
+  its own requests instead of merging an earlier image's rows. The check runs on the step that
+  introduces the images — a prefill step, on both calls the engine can make — and never on a decode
+  step, so the earlier turns of a conversation keep answering. That turns a wrong answer into a
   refusal for a request whose images need more than 1024 rows — the second 1280 x 800 image of a
   conversation, for two — and a request that fits is unchanged
   (goals/vision-tower/18-vision-memory-is-not-in-the-reserve.md).

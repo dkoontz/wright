@@ -88,11 +88,28 @@ RATIO = _constants(VISION)["RATIO"]
 MAXLL = _constants(VISION)["MAXLL"]
 
 
+class BatchPhase:
+    """`resin._resin.BatchPhase`, as far as the guard is concerned: two distinct values, named as the
+    extension names them. The guard reads the phase, because a decode plan carries its request's media
+    and must not be refused on it (`tests/test_vision_region_guard_covers_every_step_path.py`)."""
+
+    PREFILL = "PREFILL"
+    DECODE = "DECODE"
+
+
 def _forward_vision(tower):
-    """A step of the runner: ``_forward_vision`` exec'd from its own source, over the module's own
-    ``region_rows`` and ``MAXLL``, a recording tower and an executor that only reports the step."""
-    namespace: dict[str, object] = {"region_rows": _region_rows(), "MAXLL": MAXLL}
-    exec(_source(RUNNER, "DeepSeekV41GaudiRunner", "_forward_vision"), namespace)  # noqa: S102
+    """A step of the runner: `_forward_vision` and the `_check_region` it calls, exec'd from their own
+    source, over the module's own `region_rows`, `MAXLL` and `BatchPhase`, a recording tower and an
+    executor that only reports the step."""
+    namespace: dict[str, object] = {
+        "region_rows": _region_rows(),
+        "MAXLL": MAXLL,
+        "BatchPhase": BatchPhase,
+    }
+    for name in ("_check_region", "_forward_vision"):
+        exec(_source(RUNNER, "DeepSeekV41GaudiRunner", name), namespace)  # noqa: S102
+    check = namespace["_check_region"]
+    assert callable(check)
     runner = SimpleNamespace(
         model=SimpleNamespace(vision=tower, cfg=SimpleNamespace(vision=True)),
         executor=SimpleNamespace(
@@ -100,6 +117,7 @@ def _forward_vision(tower):
             forward=lambda plan: "stepped",
         ),
     )
+    runner._check_region = lambda plan: check(runner, plan)
     step = namespace["_forward_vision"]
     assert callable(step)
     return lambda plan: step(runner, plan)  # noqa: E731
@@ -130,9 +148,11 @@ class Tower:
 
 def _step(*requests: list[Image]):
     """A plan, as far as the step looks at one: ``media``, one entry per row, None where that row
-    carries no image (`plan.media` is one Option per row, gaudi_ds41.rs)."""
+    carries no image (`plan.media` is one Option per row, gaudi_ds41.rs), in the prefill phase, which
+    is the phase that reaches an image's rows."""
     return SimpleNamespace(
-        media=[Media(*images) if images else None for images in requests]
+        media=[Media(*images) if images else None for images in requests],
+        phase=BatchPhase.PREFILL,
     )
 
 
@@ -182,17 +202,22 @@ def test_the_sum_is_taken_before_the_tower_runs_and_is_a_step_refusal() -> None:
     """Where the guard sits, and what it raises: a plain `ValueError` from the runner, before
     `VisionTower.run`, so nothing launched and the step gate can vote it a refusal (story 15). Not
     `NotImplementedError`, which would say "this build has no tower" (story 08), and not a
-    `SynapseError`, whose mark makes any failure fatal."""
+    `SynapseError`, whose mark makes any failure fatal. The check is its own method now, so the
+    runner's `enqueue` reaches it too (story 18's fix); what this pins is that `forward` still runs it
+    ahead of the tower."""
     body = _source(RUNNER, "DeepSeekV41GaudiRunner", "_forward_vision")
-    assert body, "the runner's vision step is gone"
-    assert "region_rows(plan.media)" in body, "the guard no longer counts the step's images"
-    assert body.index("region_rows") < body.index("vision.run"), (
-        "the sum moved after the tower: a refused step would have run the images it refuses"
+    check = _source(RUNNER, "DeepSeekV41GaudiRunner", "_check_region")
+    assert body and check, "the runner's vision step or its region check is gone"
+    assert "_check_region(plan)" in body, "the forward path no longer checks the region"
+    assert body.index("_check_region") < body.index("vision.run"), (
+        "the check moved after the tower: a refused step would have run the images it refuses"
     )
-    assert "raise ValueError(" in body, "the refusal is not a plain ValueError"
-    assert "NotImplementedError" not in body and "SynapseError" not in body
-    assert "plan.media" in body
-    guard = body[: body.index("meta =")]
+    assert "region_rows(plan.media)" in check, "the guard no longer counts the step's images"
+    assert "raise ValueError(" in check, "the refusal is not a plain ValueError"
+    assert "NotImplementedError" not in body + check
+    assert "SynapseError" not in body + check
+    assert "plan.media" in check
+    guard = check[: check.index("raise")] if "raise" in check else check
     assert "self.meta" not in guard and "vision.meta" not in guard, (
         "the guard reads meta, which VisionTower.run computes: it would need to run the tower first"
     )

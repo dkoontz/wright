@@ -106,7 +106,7 @@ rows. `MAXLL = TMAX` removes overflow for a single request by construction.
 **A batch.** That bound does not generalise, and an earlier draft of this story
 wrongly said it did. `build_step` pushes one payload per selected request
 (`crates/resin-core/src/engine.rs:2741`), and `_forward_vision`
-(`deepseek_v41/runner.py:313`) packs **every** image of **every** selected request
+(`deepseek_v41/runner.py`) packs **every** image of **every** selected request
 into the one region. Per-step demand is therefore a sum over concurrent requests,
 at most `B * TMAX` rows for batch size `B` (a loose ceiling: it holds when every
 request of the batch is an image request that fills its whole budget):
@@ -125,12 +125,20 @@ reading, which the reserve term makes visible instead of latent: the table above
 is the number that has to enter `V(MAXLL)`.
 
 **Every decode step, too.** `_forward_vision` runs for every step of a vision
-request, decode included, and `meta()` (`vision.py:402`) restacks all of the
+request, decode included, and `meta()` (`VisionTower.meta`) restacks all of the
 request's images each time. A decode step emits one token and still copies N
 images' rows into the region. So the demand is "all images of all live vision
 requests", at every step, not the images a step happens to introduce. Worth
 confirming on hardware: `resin:vision_cache_hits_total` should advance during
 decode while `resin:vision_images_total` does not.
+
+What that restack costs is bytes, not an answer: a decode step merges none of it.
+`media_table` lists an image only where the image's span overlaps the step's own
+positions (`start < pos0 + real && start + span > pos0`, `pos0` the row's context
+length, `crates/resin-gaudi/src/ds41/mod.rs:854-861`), and a decode row's one token
+sits past the prompt that holds the spans. So the rows a decode step restacks,
+clamped at the region's end like any other, are never read back. That is what lets
+the step guard key on the phase; see "Where the step's guard stands".
 
 None of this makes the conversation case work. Demand grows with the number of
 images in a conversation rather than with the step's own, so story 17's refusal is
@@ -254,11 +262,69 @@ two that need a card wait for a window on typhon, and say so.
       one request's rows. A hardware-free test builds a two-request step and
       asserts that the refusal uses the sum; the earlier single-request bound is
       recorded as insufficient in "What bounds a step".
-      (`_forward_vision` in `deepseek_v41/runner.py`, and
-      `tests/test_vision_region_holds_the_step_not_one_request.py`. The guard is
-      a step refusal, a plain `ValueError` before the tower runs, so the step
+      (`_check_region` in `deepseek_v41/runner.py`, called by both `forward` and
+      `enqueue`, and `tests/test_vision_region_holds_the_step_not_one_request.py`
+      with `tests/test_vision_region_guard_covers_every_step_path.py`. The guard
+      is a step refusal, a plain `ValueError` before the tower runs, so the step
       gate votes it and the Engine restores its cohort; a client sees a 500
       until decision 3's mapping lands, and a 400 after)
+
+## Where the step's guard stands
+
+The guard is one method, `_check_region`, and the runner's two bound step calls each
+run it first:
+
+```python
+self.forward = self._forward_vision if self.model.cfg.vision else self.executor.forward
+self.enqueue = self._enqueue_vision if self.model.cfg.vision else self.executor.enqueue
+```
+
+**Why both.** The Engine makes one of the two calls per step and takes both off the
+runner object (`lib.rs:1630-1631`, called at `:1456` and `:1485`, and again at
+`:1367-1371` for a decode continuation). Overlap defaults on (`--overlap`,
+`deploy/serving.py:353-361`) and is enabled whenever the runner has an `enqueue`
+(`:1845`), so an `enqueue` bound straight to the executor — as commit `0c32c75` left
+it — left every step the Engine enqueued outside the guard. The coordinator found it.
+
+**Why the enqueue call cannot bring an image that needs packing.** Three lines of
+Rust, each pinned by a test:
+
+1. The Engine enqueues a plan only when it kept it as a continuation
+   (`lib.rs:1446-1451`), and `retain_continuation` keeps one only in the decode
+   phase and only over the rows of the batch already in flight, none of them
+   terminal (`engine.rs:1185-1199`) — rows whose prefill this Engine already ran.
+2. A plan that carries media is not one the executor will enqueue: `sync` in
+   `enqueue_call` includes `p.media.iter().any(Option::is_some)` and runs such a
+   plan through `forward_native` instead (`gaudi_ds41.rs:2211-2221`), the executor's
+   own synchronous step, which answers to `_forward_vision` whenever Python drives
+   the step.
+3. A continuation restacks the same images into the same rows, because `meta` is a
+   pure function of the plan's media. It adds no rows, so it cannot pass what the
+   step before it passed.
+
+So the check on `enqueue` guards a path that is safe today. It costs a phase test on
+a decode step, and it stops being dead the moment (1) or (2) changes — which is what
+`tests/test_vision_region_guard_covers_every_step_path.py` pins from the Rust.
+**Why the check keys on the phase and not on the media.** `plan.media` carries a
+request's image in its decode plans as well as in its prefill: `build_plan` clones
+the request's payload per row whatever the phase (`engine.rs:2742`) and `from_core`
+puts each payload's media in the plan (`planning.rs:8-12`). A guard keyed on the
+media would refuse the decode steps of a batch of image requests whose rows add up
+past the region — every turn of story 05's conversation — for rows no step reads. So
+a decode step is never refused, and the prefill step, which is the step that
+introduces an image's rows, always is.
+
+**Why not `check_plan`.** The executor's `check_plan` is the natural place by role — it
+is the "last line" that already refuses a text-only build's image plan — and it is the
+wrong place for a batch fact. A driver's synchronous forward checks it in `lead`,
+*before* the step frame goes to the followers, which is where a refusal belongs. An
+enqueue never reaches it: `lead` sends `OP_FORWARD` to `check_plan` and every other
+operation to `check_cache` (`gaudi_ds41.rs:2286-2290`). Rust cannot read `n_vit_h` and
+`n_vit_w` off a media object either, so `check_plan` would have to call back into
+Python for the sum. The Python side already has the rows, in the order the region will
+hold them, on every rank, before anything of the step launches: each rank computes the
+same sum from the same plan and raises the same `ValueError`, which is what story 15's
+vote needs to see a refusal rather than a fault.
 
 ## What was built
 
@@ -272,24 +338,17 @@ Three pieces, all hardware-free to check.
   `_check_step_tables` and so before `_load`. It raises `MemoryError` from
   `vision.fits_reserve(MAXLL, text_workspace_reserve)`.
 - **The step's sum.** `vision.region_rows(plan.media)` adds `align_grid(n_vit_h) *
-  align_grid(n_vit_w)` over every image of every row, and `_forward_vision` refuses a step whose
-  total passes `MAXLL`, before the tower runs.
+  align_grid(n_vit_w)` over every image of every row, and `_check_region` refuses a
+  prefill step whose total passes `MAXLL`, before the tower runs. Both bound runner
+  calls, `forward` and `enqueue`, run it.
 
-**Why the guard sits in `_forward_vision` and not in `check_plan`.** The executor's `check_plan` is
-the natural place by role — it is the "last line" that already refuses a text-only build's image
-plan — and it is the wrong place for a batch fact. It is reached from three sites, and they are not
-alike. A driver's synchronous forward checks it in `lead`, *before* the step frame goes to the
-followers, which is where a refusal belongs; an enqueued decode continuation only reaches it inside
-`enqueue_step`, *after* `lead` has announced the step, so a driver that refused there had already
-put ranks into a step it declines. Worse, `runner.enqueue` is the executor's own method: the vision
-wrapper runs only on `forward`, so a check in `check_plan` would have to recompute the sum from
-`plan.media` — Rust cannot read `n_vit_h` and `n_vit_w` off a media object — at a point where the
-driver has already handed the step over. `_forward_vision` is the one place that already has the
-rows, in the order the region will hold them, on every rank, before anything of the step launches:
-each rank computes the same sum from the same plan and raises the same `ValueError`, which is what
-story 15's vote needs to see a refusal rather than a fault. An enqueued decode continuation does not
-pass through it and needs no check of its own: it restacks nothing, and reuses the region rows and
-the media table of the step that last ran the tower — a step that was checked.
+**Where the sum is taken.** `_forward_vision` is the one place that already has the
+rows, in the order the region will hold them, on every rank, before anything of the
+step launches: each rank computes the same sum from the same plan and raises the same
+`ValueError`, which is what story 15's vote needs to see a refusal rather than a fault.
+`_enqueue_vision` runs the same `_check_region` before it delegates, so the path
+`check_plan` never sees is covered there. See "Where the step's guard stands" for both
+placements and for why a decode step is not refused.
 
 `check_plan` keeps its text-only-build refusal. That one states a fact about the build, is the same
 for every plan of a runner, and never depended on what a step happens to batch.
@@ -297,8 +356,11 @@ for every plan of a runner, and never depended on what a step happens to batch.
 ## What this does not fix
 
 The reserve term makes a bigger region *accounted*, not *sufficient*. Story 17's
-defect survives at any `MAXLL`, because `meta()` restacks the whole request each
-step:
+defect survives at any `MAXLL`, because `meta()` restacks the whole request at each
+prefill step: a conversation's second image starts at a region row past the first,
+and past `MAXLL` its span merges another image's rows. The decode steps between turns
+are not part of it — they merge nothing (see "What bounds a step") — so the ceiling is
+reached once per added image, at that image's prefill, not once per token.
 
 | `MAXLL` | Largest conversation at 100 x 100 | Largest at 1280 x 800 |
 |---|---|---|

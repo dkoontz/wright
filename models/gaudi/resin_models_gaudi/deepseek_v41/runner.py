@@ -19,7 +19,7 @@ import json
 import os
 from pathlib import Path
 
-from resin import ForwardOutput, RunnerConfig, RunnerMetrics
+from resin import BatchPhase, ForwardOutput, RunnerConfig, RunnerMetrics
 from resin.backend.resources import CachePoolBinding
 from resin.backend.speculative import SpeculativeStats
 from resin.backend.topology import ParallelismCapabilities
@@ -225,10 +225,18 @@ class DeepSeekV41GaudiRunner:
         # the native executor (deepseek_v41.native) runs every step: the Engine calls its forward, enqueue and
         # release
         self.executor = build_executor(self)
+        # Story 18: both attributes run `_check_region` before anything of the step. The Engine calls one
+        # of them per step (`forward` at lib.rs:1485, `enqueue` at :1456 and for a continuation at
+        # :1367-1371), and `deploy/serving.py:1845` turns overlap on for a vision model as soon as the
+        # runner has an `enqueue`. Binding `enqueue` to the executor's own left that path outside the
+        # check; no step it takes overflows the region today, and the check keeps it from doing so
+        # silently if the enqueue rules change. See `_check_region`.
         self.forward = (
             self._forward_vision if self.model.cfg.vision else self.executor.forward
         )
-        self.enqueue = self.executor.enqueue
+        self.enqueue = (
+            self._enqueue_vision if self.model.cfg.vision else self.executor.enqueue
+        )
         self.release = self.executor.release
         # the executor's own counters, read with no Python beyond this wrapper (story 11 adds the
         # vision counters, which only the Python step program can see)
@@ -311,30 +319,81 @@ class DeepSeekV41GaudiRunner:
         return self.device.compile_count - self.compiles_at_start
 
 
+    def _check_region(self, plan) -> None:
+        """Story 18: refuse a step whose images add up past the aligner region, before either
+        runner call runs any of it.
+
+        The region is one buffer of `MAXLL` rows that a step's images stack into (`VisionTower.meta`),
+        and a step batches several requests, so the bound is the rows they add up to, never one
+        request's rows. Admission sees one request at a time and cannot compute the sum (story 17), so
+        the step is the only place that can see it.
+
+        Check a prefill step, and only a prefill step, because only a step that reaches an image's token
+        span puts that image's rows in the region or reads them back. A decode step's one token sits
+        past its prompt, and the merge lists an image only where its span overlaps the step's positions
+        (`media_table`: `start < pos0 + real && start + span > pos0`, `pos0` being the row's context
+        length, crates/resin-gaudi/src/ds41/mod.rs:854-861), so a decode step merges nothing and the rows
+        an earlier prefill staged go unread. `plan.media` carries an image for its row in either phase
+        (`build_plan` pushes the request's payload per row whatever the phase,
+        resin-core/src/engine.rs:2742, and `from_core` puts each payload's media in the plan,
+        resin-py/src/planning.rs:8-12), so a decode step of a conversation that had an image does arrive
+        carrying it, and refusing on the sum there would break story 05: an image stays in the
+        conversation long past the region's row count. So the phase decides, never the media.
+
+        Why the enqueue call also runs it: the Engine enqueues a plan only when it kept it as a
+        continuation (lib.rs:1446-1451), and it keeps one only over the rows of the batch already in
+        flight, none of them terminal (`retain_continuation`, resin-core/src/engine.rs:1185-1199), whose
+        prefill this Engine already ran. A plan with an image to pack is not one it may enqueue, and the
+        executor's own `enqueue` runs such a plan synchronously instead: the `sync` test includes
+        `p.media.iter().any(Option::is_some)` and goes to `forward_native` (gaudi_ds41.rs:2211-2221), and
+        `forward_native` answers to `_forward_vision` whenever Python drives the step. A step the
+        enqueue call takes can add no row the step before it did not already add. A decode step of
+        1200 such rows is ordinary (a batch of two 600-row image requests, decoding) and must pass,
+        which the phase test above is for. It runs the check anyway, so a change to either of those two
+        facts cannot open the path silently.
+
+        Refuse before any device work, so a refused step launches nothing and changes nothing (story
+        14, story 15), and name the two counts. A plain `ValueError` is a step refusal: the step gate
+        votes it across the ranks and the Engine restores the cohort."""
+        if plan is None or plan.phase == BatchPhase.DECODE:
+            return
+        rows = region_rows(plan.media)
+        if rows > MAXLL:
+            raise ValueError(
+                f"the step's images need {rows} aligner rows, past the "
+                f"{MAXLL} the vision region holds"
+            )
+
     def _forward_vision(self, plan):
         # A vision plan's step: every rank runs the tower on the plan's images (each computes the
         # same aligner rows, so nothing is exchanged), tells the fill where the spans are, and
         # hands the plan to the native executor (which refuses media it was not told about). The
         # tower counts its own work (story 11) and answers a repeated image from its align cache
         # with one copy, which the metrics show as a cache hit and no tower time (story 07).
+        #
+        # This is the only place that puts a step's images in the aligner region. `VisionTower.forward`
+        # is the only Python writer of `vit.align` (the `d2d` at its end, into the columns `meta` gave
+        # the image), it is reached only from `VisionTower.run`, and this runner call is the only call
+        # of `run` in the repository. The one other writer is a follower rank's side graph
+        # (`forward_native`, gaudi_ds41.rs:1113-1120), and its rows arrive in the driver's step frame
+        # (`apply_vision`, :2346, from `lead`, :2304), which the driver fills from the `set_media`
+        # bytes this call staged: a follower packs nothing of its own.
+        self._check_region(plan)
         if any(image is not None for image in plan.media):
-            # Story 18: the region is one buffer that the step's images stack into, and a step batches
-            # several requests, so the bound is the rows they add up to, never one request's rows.
-            # Admission sees one request at a time and cannot compute the sum; this is the one place
-            # that sees the whole step. Refuse before the tower runs, so a refused step launches
-            # nothing and changes nothing (story 14, story 15), and name the two counts.
-            rows = region_rows(plan.media)
-            if rows > MAXLL:
-                raise ValueError(
-                    f"the step's images need {rows} aligner rows, past the "
-                    f"{MAXLL} the vision region holds"
-                )
             # one launch per image, each writing its own region rows (story 04 keeps them distinct)
             meta = self.model.vision.run(plan.media)
             self.executor.set_media(meta, self.model.vision.snapshot(meta))
         else:
             self.executor.set_media([])
         return self.executor.forward(plan)
+
+    def _enqueue_vision(self, plan, *, feedback=None):
+        """The runner's ``enqueue``: the region check, then the executor's own. A bound attribute, so
+        every caller reaches the check — the Engine's `enqueue` (lib.rs:1456), its continuation
+        (`:1367-1371`), `enqueue_distributed` below, and the coordinated replica that picks
+        `enqueue_distributed` over `enqueue` (`resin/backend/distributed.py:194-197`)."""
+        self._check_region(plan)
+        return self.executor.enqueue(plan, feedback=feedback)
 
     def enqueue_distributed(self, plan, context, *, prepared=None, feedback=None):
         """``enqueue`` on every rank of the replica (tensor parallel: the same plan)"""
