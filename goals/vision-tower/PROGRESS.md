@@ -3,6 +3,92 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-24 — Stories 17 and 18 merged, plus the refusal status they needed (coordinator)
+
+Three workers ran in separate worktrees on `vision-tower` at `588ac09` and I reviewed and merged
+each one. Stories 17 and 18 are implemented; their card criteria wait for a Typhon window.
+
+**Story 17, the aligner-region refusal.** A request whose images need more rows in one step than
+the region holds is refused at admission with HTTP 400 `invalid_request_error`, before any card
+work. The row count is `ceil(n_vit_h / 3) * ceil(n_vit_w / 3)` per image, summed, taken from the
+prepared media, so the cached-preparation path and a fresh decode are both covered. The limit is
+the recipe's `align_rows` parameter, defaulting to the media config's `max_image_tokens`.
+
+**Story 18, vision memory in the reserve.** `workspace_reserve` gained the tower's cost,
+`47,366,144 + 204,800 * MAXLL` bytes per rank, computed term by term from the tower's own malloc
+arguments rather than from a second copy of the constants. A build whose region passes the memory
+the workspaces hold back raises `MemoryError` naming both figures before the weight upload.
+
+### The story's own numbers were wrong, twice
+
+Story 18 gave `V = 103,219,200 + 204,800 * MAXLL`. The constants `vision.py` actually allocates
+give `47,366,144 + 204,800 * MAXLL`: the constant was 53,304,448 bytes too high, which inflated
+the 298 MiB share, the `MAXLL = 16863` row and the "60 slabs" figure. The slope was right. The
+shipped cost is 245.17 MiB, not 298. I settled this before dispatch (`evidence/dispatch/decisions.md`)
+and the shipped implementation cannot drift: a test adds the six `_malloc` arguments.
+
+Story 17's third acceptance criterion required 4 x 700 x 700 and 2 x 1280 x 800 to keep being
+served. Those need 1156 and 1240 rows, past the 1024 the fix refuses against, so serving them was
+the defect. The report's "Largest n read" column counted them because a partially-inside image
+still answers *sometimes*, which the story's own prose calls unpredictable. Both workers found
+this independently; the owner chose to keep `MAXLL = 1024` rather than grow the region, and the
+criterion is amended to the requests that fit (6 x 100 x 100, 4 x 672 x 672 = the limit exactly).
+
+### Two of my dispatch decisions were wrong, and workers corrected them
+
+I told worker A that `create_recipe` passes `max_image_tokens` into the recipe. It does not: the
+`deepseek_v41` arm passes only the tokenizer, so `vision_config` is `None` and the limit falls
+back to the Rust default. A pinned the Rust default to `vision.py`'s `MAXLL` instead and said so.
+A wrong spec claim, closed by a stronger test than the one I asked for.
+
+I told worker B to put the batch row-sum guard in `check_plan` (`gaudi_ds41.rs`). Wrong seam:
+`lead` runs `check_plan` only for `OP_FORWARD`, `enqueue` goes to `check_cache`, and overlap is on
+by default. B moved it to the runner. My first fix then missed that `self.enqueue` was bound to
+the *executor's* enqueue, so the guard was bypassable; B closed it with `_enqueue_vision` after
+verifying why the check must key on the phase and not on the media: a decode plan still carries
+its request's media (`engine.rs:2742`), so a media-keyed guard would refuse an ordinary decode of
+two image conversations and break story 05.
+
+### A skip marker that hid a failure, found at merge
+
+Worker A's `needs_native` marker tested `"resin._resin" in sys.modules`. A stale
+`resin/_resin.abi3.so` registers that module and then fails to expose a name the tree needs, so on
+this host the tests ran and 25 of them failed where the worker saw 25 skips. The marker now keys
+on a usable import, so a broken extension skips rather than reports failures that are not the
+code's. Worth remembering: the worker's worktree had no `.so` at all, which is why it never saw
+this.
+
+### Also merged: a refused step reaches its client as a 400
+
+Neither story could land its later criteria without this. A step the Engine restored after a
+runner refusal, and a step every rank's vote refused, ended clients with a 500: our status for a
+request we ran and lost. It is now 400 `invalid_request_error`, because no rank ran the request.
+`Session::fail_requests` takes a `StepFailureKind` and only the callers decide it: the native path
+is a refusal exactly when `take_refused_requests` returned IDs, the coordinated path only when it
+caught `StepRefused`. No site reads a message or an exception class.
+
+Found on the way: three event forwarders counted `Finished` and `Error` as terminal but not
+`Rejected` (`SessionCore::process`, `http_distributed.rs`, `http_replicas.rs`), so a lone 400 was
+followed by a spurious 500, or a router kept and cancelled a request whose lease was retired.
+
+### Checks on this host
+
+`cargo test --locked` for `resin-recipe`, `resin-core`, `resin-gaudi` and `resin-http` pass, as do
+clippy with `-D warnings`, `cargo fmt --all --check`, `ruff` and `ty` (both clean).
+`tests/test_step_refusal_status.py`, `test_vision_memory_*`, `test_vision_region_*`,
+`test_aligner_region_admission.py` and `test_deepseek_vision_pin.py`: 42 passed, 26 skipped. The
+skips need the built extension.
+
+Gaps, unchanged and named: `resin-py` does not compile on macOS, so `crates/resin-py/src/*` is
+uncompiled here; on Linux run `cargo clippy --locked --workspace --all-targets -- -D warnings`
+and `cargo test --locked --workspace`, then `uv run python scripts/rust_build_and_types.py` and
+the full pytest list. The 74 collection errors in the whole `tests/` tree are identical at
+`588ac09` on this host and come from the stale `.so`, not from these changes.
+
+Waiting on the Typhon window: the shipped-config KV shrink, `MAXLL = 2048` (not chosen, so not
+run), the probe sweep for each story's live criteria, and story 15's card-session refusal, whose
+expected status is now a 400.
+
 ## 2026-11-24 — Decision 3 done: a refused step reaches its client as a 400 (worker, task_e38b662c8e1c)
 
 A step the Engine refused, or one every rank's vote refused, ended its client with
