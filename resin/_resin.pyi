@@ -1874,12 +1874,17 @@ class _HttpSession:
     def admit(self, /, ingress: _HttpIngress, *, rank: int = 0) -> None: ...
     def cancel(self, /, ids: Sequence[str]) -> None: ...
     def close(self, /) -> None: ...
-    def fail_requests(self, /, ids: Sequence[int], message: str) -> int:
+    def fail_requests(
+        self, /, ids: Sequence[int], message: str, *, refused_step: bool = False
+    ) -> int:
         """
-        Give each of these engine request IDs a terminal error, and retire its lease. A
-        coordinated driver calls this for the requests its Engine put back after every rank
-        refused the step, so that the batch fails alone and the server keeps serving. Returns how
-        many of them this session had to end. See `Session::fail_requests`.
+        Give each of these engine request IDs a terminal event, and retire its lease. A
+        coordinated driver calls this for the requests its Engine put back after every rank refused
+        the step, so that the batch fails alone and the server keeps serving: pass
+        `refused_step=True` for that, which ends each client with a 400, the status of a request
+        refused for its own content. Left `False`, each client gets the 500 of any other step
+        failure. `StepFailureKind` records the two, and only the caller knows which it saw. Returns
+        how many of them this session had to end. See `Session::fail_requests`.
         """
     def process(self, /, events: Sequence[TokenEvent]) -> _HttpEvents: ...
 

@@ -334,6 +334,46 @@ fn a_refused_step_names_the_requests_it_restored_when_the_frontend_asks() {
 }
 
 #[test]
+fn a_failure_after_a_refused_step_names_no_refused_request() {
+    // The HTTP actor's whole classification rests on this: it passes "refused" to its session
+    // exactly when this drain returns IDs (`fail_refused_requests`, crates/resin-py/src/http.rs),
+    // and the session then ends those clients with a 400 instead of a 500. A record left over from
+    // an earlier step would hand a 400 to the clients of a step that poisoned the Engine, and the
+    // actor would keep serving a server that is about to stop. So every step attempt starts with an
+    // empty record, whether or not anyone drained the last one.
+    let mut engine = engine(0, 8);
+    engine.set_step_failures(true);
+    let mut model = Model::default();
+    model
+        .outputs
+        .push_back(Err(Error::rejected("no state changed")));
+    model
+        .outputs
+        .push_back(Err(Error::execution("the runner may have changed state")));
+    let request = engine.submit(input(vec![1, 2], 4)).unwrap();
+    assert_eq!(
+        engine.step(&mut model).unwrap_err().kind,
+        ErrorKind::Rejected
+    );
+    // Nobody drains the refusal: the record still names the request the Engine put back.
+    assert_eq!(engine.take_step_failures(), vec![request.id()]);
+    let request = engine
+        .submit(input(vec![3, 4], 4))
+        .expect("the refused step leaves the Engine open");
+    assert_eq!(
+        engine.step(&mut model).unwrap_err().kind,
+        ErrorKind::Execution
+    );
+    assert!(engine.poisoned());
+    assert!(
+        engine.take_step_failures().is_empty(),
+        "a poisoned Engine must name no request for a frontend to isolate, even one the step \
+         before it refused: {}",
+        request.id()
+    );
+}
+
+#[test]
 fn a_refused_step_names_nothing_until_the_frontend_asks_for_reports() {
     let mut engine = engine(0, 8);
     let mut model = Model::default();

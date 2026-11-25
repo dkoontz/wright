@@ -370,6 +370,9 @@ fn messages_stream(
                     break;
                 }
                 GenerationEvent::Error { message } | GenerationEvent::Rejected { message } => {
+                    // A refusal cannot reach a stream after its first token (see OpenAI's
+                    // `chat_stream`), so only a mid-stream fault reaches this shape. The 400 of a
+                    // refused step reaches a client non-streaming (`messages_response` above).
                     terminated = true;
                     yield named_event("error", json!({"type": "error", "error": {"type": "api_error", "message": message}}));
                     break;

@@ -847,7 +847,12 @@ fn receive(
             for (id, event) in packet.events {
                 let terminal = matches!(
                     event,
-                    GenerationEvent::Finished { .. } | GenerationEvent::Error { .. }
+                    GenerationEvent::Finished { .. }
+                        | GenerationEvent::Error { .. }
+                        // The replica refused this step and has already retired the request's
+                        // lease, so this router retires its client side too, with the 400, rather
+                        // than counting the request as still outstanding or cancelling it.
+                        | GenerationEvent::Rejected { .. }
                 );
                 let mut behind = false;
                 if let Some(client) = clients.get(&id) {

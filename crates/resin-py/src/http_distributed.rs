@@ -248,7 +248,12 @@ pub(crate) fn run(
             }
             let terminal = matches!(
                 event,
-                GenerationEvent::Finished { .. } | GenerationEvent::Error { .. }
+                GenerationEvent::Finished { .. }
+                    | GenerationEvent::Error { .. }
+                    // A refusal ends its client exactly as an error does, with its own 400, so the
+                    // router stops counting it as active and does not cancel a request the driver
+                    // has already retired.
+                    | GenerationEvent::Rejected { .. }
             );
             if let Some(client) = clients.get(&id) {
                 // Backpressure remains local to one client. Cancel its owner
