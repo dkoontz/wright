@@ -39,6 +39,14 @@ pub struct Image {
     pub types: Vec<u32>,
 }
 
+impl Image {
+    /// The rows these patches fill in one step's aligner region: the 3×3 aligned grid, the
+    /// same product the engine's aligner places rows with.
+    pub fn align_rows(&self) -> usize {
+        self.n_vit_h.div_ceil(3) * self.n_vit_w.div_ceil(3)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Prepared {
     pub images: Vec<Image>,
@@ -48,6 +56,31 @@ impl Prepared {
     pub fn token_counts(&self) -> Vec<usize> {
         self.images.iter().map(|image| image.types.len()).collect()
     }
+
+    /// The aligner rows these images need in one step, summed over the images: the region is
+    /// rewritten every step, and the images of a step stack into it one after another.
+    pub fn align_rows(&self) -> usize {
+        self.images.iter().map(Image::align_rows).sum()
+    }
+}
+
+/// Refuse a request whose images cannot all be placed in one step's aligner region. Rows past
+/// the region's end never reach the merge kernel, so the image there answers from an earlier
+/// image's rows and the request still returns HTTP 200 (story 17). The limit is per step
+/// because the region is rewritten every step, and it comes from `max_image_tokens`, which
+/// caps one image at exactly the region: the overflow is always a sum over the images.
+///
+/// The message names both numbers, so a client can size its request from the refusal alone.
+/// Call it at admission; a row count found after acceptance cannot be reported to the client.
+pub fn check_align_rows(rows: usize, limit: usize) -> Result<(), Error> {
+    if rows <= limit {
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "the request's images need {rows} aligner rows in one step, and one step's aligner region \
+         holds {limit} rows (max_image_tokens). The engine rewrites the region every step, so one \
+         image always fits and several images stack their rows. Send fewer images per request."
+    )))
 }
 
 impl Config {
@@ -232,6 +265,169 @@ pub fn image_token_types(height: usize, width: usize) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prepared media of one patch each: three images, one aligner row apiece.
+    fn tiny_image(config: &Config) -> Image {
+        let (n_vit_h, n_vit_w) = config.grid(14, 14).unwrap();
+        Image {
+            patches: Tensor::new(vec![n_vit_h * n_vit_w, 3, 14, 14], vec![0.5; 588]).unwrap(),
+            n_vit_h,
+            n_vit_w,
+            types: image_token_types(n_vit_h.div_ceil(3), n_vit_w.div_ceil(3)),
+        }
+    }
+
+    /// The grids of the sizes the story measured, the rows each one fills, and the largest
+    /// count of that size whose rows fit one step's region (reports/aligner-region-cap.md).
+    /// The row count comes from the geometry alone: no card, no checkpoint, no decode.
+    const GRID_TABLE: [(usize, usize, usize, usize); 7] = [
+        (100, 100, 169, 6),
+        (560, 560, 196, 5),
+        (630, 630, 225, 4),
+        (672, 672, 256, 4),
+        (700, 700, 289, 3),
+        (840, 840, 400, 2),
+        (1280, 800, 620, 1),
+    ];
+
+    /// Prepared media of ``count`` copies of one grid. The check reads the grids, so the
+    /// patches stay empty (a zero-length tensor is what an empty shape must carry).
+    fn images(config: &Config, width: usize, height: usize, count: usize) -> Prepared {
+        let (n_vit_h, n_vit_w) = config.grid(width, height).unwrap();
+        Prepared {
+            images: std::iter::repeat_n(
+                Image {
+                    patches: Tensor::new(vec![0, 3, 14, 14], Vec::new()).unwrap(),
+                    n_vit_h,
+                    n_vit_w,
+                    types: image_token_types(n_vit_h.div_ceil(3), n_vit_w.div_ceil(3)),
+                },
+                count,
+            )
+            .collect(),
+        }
+    }
+
+    #[test]
+    fn align_rows_sum_uses_the_aligned_grid_of_each_image() {
+        let config = Config::default();
+        for (width, height, rows, largest_fit) in GRID_TABLE {
+            let one = images(&config, width, height, 1);
+            assert_eq!(one.align_rows(), rows, "{width} x {height}");
+            // a request at or below the region is accepted, and one row past it is not
+            assert!(
+                check_align_rows(
+                    images(&config, width, height, largest_fit).align_rows(),
+                    config.max_image_tokens
+                )
+                .is_ok(),
+                "{} images of {width} x {height} ({} rows) must fit",
+                largest_fit,
+                images(&config, width, height, largest_fit).align_rows()
+            );
+            assert!(
+                check_align_rows(
+                    images(&config, width, height, largest_fit + 1).align_rows(),
+                    config.max_image_tokens
+                )
+                .is_err(),
+                "{} images of {width} x {height} ({} rows) exceed one step's region",
+                largest_fit + 1,
+                images(&config, width, height, largest_fit + 1).align_rows()
+            );
+        }
+    }
+
+    #[test]
+    fn four_images_of_672_fill_the_region_exactly_and_are_accepted() {
+        // 4 x 672 x 672 = 4 x 256 = 1024 rows: the sum equals the limit, so the request is
+        // served. The rule is "more than the region", never "as much as the region".
+        let config = Config::default();
+        let rows = images(&config, 672, 672, 4).align_rows();
+        assert_eq!(rows, config.max_image_tokens);
+        assert!(check_align_rows(rows, config.max_image_tokens).is_ok());
+        assert!(check_align_rows(rows + 1, config.max_image_tokens).is_err());
+    }
+
+    #[test]
+    fn prepared_images_of_one_patch_each_sum_their_own_rows() {
+        // The same count the grids above give, read off prepared media: the admission check
+        // runs on `Prepared`, so it must agree with the geometry the aligner places rows with.
+        let config = Config {
+            min_pixels: 0,
+            ..Config::default()
+        };
+        let prepared = Prepared {
+            images: vec![
+                tiny_image(&config),
+                tiny_image(&config),
+                tiny_image(&config),
+            ],
+        };
+        assert_eq!(prepared.align_rows(), 3);
+    }
+
+    #[test]
+    fn one_image_of_any_geometry_never_needs_more_rows_than_the_region() {
+        // A single image's aligned grid holds fewer rows than its own token count, and geometry
+        // caps that count at `max_image_tokens`, so the admission check cannot reject one image.
+        let config = Config::default();
+        for (width, height) in [
+            (1, 65536),
+            (65536, 1),
+            (65536, 65536),
+            (4000, 3000),
+            (8, 4000),
+            (4000, 8),
+            (1920, 1080),
+            (1280, 800),
+            (672, 672),
+            (544, 544),
+            (13, 43),
+        ] {
+            let (n_vit_h, n_vit_w) = config.grid(width, height).unwrap();
+            let rows = n_vit_h.div_ceil(3) * n_vit_w.div_ceil(3);
+            let tokens = config.token_count(width, height).unwrap();
+            assert!(
+                rows < tokens && tokens <= config.max_image_tokens,
+                "{width} x {height}: {rows} rows, {tokens} tokens"
+            );
+            assert!(
+                check_align_rows(rows, config.max_image_tokens).is_ok(),
+                "{width} x {height} is one image and must be served"
+            );
+        }
+    }
+
+    #[test]
+    fn rows_past_the_region_are_refused_naming_both_numbers() {
+        // 5 x 672 x 672: the first size the measurements lose an image at (1280 rows).
+        let error = check_align_rows(1280, 1024).unwrap_err().to_string();
+        assert!(
+            error.starts_with("the request's images need 1280 aligner rows in one step"),
+            "{error}"
+        );
+        assert!(
+            error.contains("holds 1024 rows (max_image_tokens)"),
+            "{error}"
+        );
+        assert!(
+            error.contains("The engine rewrites the region every step"),
+            "{error}"
+        );
+        assert!(error.contains("Send fewer images per request."), "{error}");
+        assert!(!error.contains("too many images"), "{error}");
+        // the number the client must shrink comes first, its limit second
+        assert!(error.find("1280") < error.find("1024"), "{error}");
+    }
+
+    #[test]
+    fn a_custom_region_limit_refuses_the_same_rows() {
+        // An engine that grows its region moves the limit; the check reads the limit, not a literal.
+        assert!(check_align_rows(1280, 1024).is_err());
+        assert!(check_align_rows(1280, 1280).is_ok());
+        assert!(check_align_rows(1281, 1280).is_err());
+    }
 
     #[test]
     fn geometry_matches_released_checkpoint_fixtures() {

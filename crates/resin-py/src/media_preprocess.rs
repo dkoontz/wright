@@ -291,6 +291,17 @@ pub(crate) fn process(
     })
 }
 impl Prepared {
+    /// The DeepSeek payload's aligner rows for one step; `None` for media that fills no aligner
+    /// region. The row count comes from each image's patch grid, so no decode is needed here.
+    pub(crate) fn align_rows(&self) -> Option<usize> {
+        match &self.payload {
+            Payload::DeepSeek(prepared, _) => Some(prepared.align_rows()),
+            Payload::Gemma(..) | Payload::Inkling(..) | Payload::Qwen(..) | Payload::Glm(..) => {
+                None
+            }
+        }
+    }
+
     fn retained_bytes(&self) -> usize {
         let payload = match &self.payload {
             Payload::DeepSeek(data, _) => {
