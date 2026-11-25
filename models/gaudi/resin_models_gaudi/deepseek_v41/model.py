@@ -43,9 +43,12 @@ from resin_models_gaudi.deepseek_v41.cache import (
 )
 from resin_models_gaudi.deepseek_v41.rope import cs_table, layer_frequencies
 from resin_models_gaudi.deepseek_v41.vision import (
+    MAXLL,
     VMETA_WORDS,
     VisionTower,
+    fits_reserve,
     prepare_vision,
+    vision_bytes,
 )
 from resin_models_gaudi.deepseek_v41.weights import (
     RankSlices,
@@ -429,6 +432,7 @@ class DeepSeekV41Gaudi:
         # programs' naming against them) before the weights: see ``_check_step_tables``.
         self.tables = {s: _Tables(s, self) for s in self.shapes}
         self._check_step_tables()
+        self._check_vision_reserve()
         t0 = time.time()
         self.w = weights if weights is not None else self._load(barrier)
         self._check_step_tables()  # now the weight names are known too
@@ -530,11 +534,37 @@ class DeepSeekV41Gaudi:
         return cut
 
     @property
-    def workspace_reserve(self) -> int:
-        """Bytes kept out of the arena for the step tables and the shared workspace. The workspace grows with
-        the context: a prefill index selection over candidate blocks (index_select_graph, cand "user") holds
-        the masked scores (kmax, TMAX) and the block maxima (kb, TMAX) as f32."""
+    def text_workspace_reserve(self) -> int:
+        """Bytes kept out of the arena for the step tables and the shared workspace, before a vision tower's
+        buffers. The workspace grows with the context: a prefill index selection over candidate blocks
+        (index_select_graph, cand "user") holds the masked scores (kmax, TMAX) and the block maxima
+        (kb, TMAX) as f32."""
         return max(WORKSPACE_RESERVE, 4 * TMAX * (self.kmax + self.kb) + (1 << 30))
+
+    @property
+    def workspace_reserve(self) -> int:
+        """Bytes kept out of the arena: ``text_workspace_reserve``, plus what a vision build's tower mallocs
+        (`vision.vision_bytes`). The tower takes its buffers from the same device pool the arena came from, so
+        every fit path that reads this property keeps them out of the cache: `attach` (one model, one card),
+        `plan_shared_arena`'s `reserve=` (several models, one card) and `safe_shared_handoff`'s summed reserves
+        (story 18)."""
+        return self.text_workspace_reserve + (vision_bytes() if self.cfg.vision else 0)
+
+    def _check_vision_reserve(self) -> None:
+        """Refuse a vision build whose tower's buffers cannot fit the memory this model keeps back for its
+        workspaces, before the weight upload that ``_load`` starts (story 18).
+
+        ``VisionTower`` mallocs those buffers in ``attach``, so a region too large used to surface as a
+        ``SynapseError`` from ``rg_malloc`` some twenty minutes into the start, on the one path that got that
+        far, naming neither number. ``qwen3_5`` checks the same thing for its recipes (``qwen3_5/model.py``);
+        this is DeepSeek-V4.1's equivalent, and it needs only the config, the geometry and the region's row
+        count. The figure the cost is measured against is the reserve without the vision term: the buffers and
+        the workspaces share that held-back memory, so buffers larger than all of it cannot fit whatever the
+        arena leaves. See ``vision.fits_reserve`` and ``vision.vision_bytes``."""
+        if self.cfg.vision:
+            problem = fits_reserve(MAXLL, self.text_workspace_reserve)
+            if problem is not None:
+                raise MemoryError(problem)
 
     def _malloc(self, nbytes: int) -> int:
         address = self.device.malloc(nbytes)

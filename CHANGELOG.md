@@ -10,12 +10,19 @@
   room for several images comes from their grids: 6 images of 100 x 100, 4 of 672 x 672, 1 of
   1280 x 800 (docs/vision-examples.md#how-many-images-one-request-can-carry,
   goals/vision-tower/17-refuse-a-request-past-the-aligner-region.md).
-- **Known limit: the vision buffers are not counted in the KV reserve.** The vision tower's device
-  buffers (298 MiB per rank at 1024 aligner rows) draw on `workspace_reserve` without being part of
-  it, so the memory held back for workspaces is short by that much and nothing checks that vision
-  fits. Raising the region's row count costs 200 KiB per row per rank with no accounting, and if it
-  no longer fits, start-up fails with a malloc error after the weight upload rather than a message
-  naming the numbers. No behaviour changes at the shipped configuration
+- **The vision buffers are counted in the KV reserve.** A vision build's `workspace_reserve` now
+  carries the tower's device buffers — 257,081,344 bytes (245.17 MiB) per rank at 1024 aligner rows,
+  204,800 more per added row — so a vision build serves about that much less KV cache, and the
+  reserve states the figure. It is computed from the buffers the tower allocates, so it cannot drift
+  from them. A region whose cost passes the memory the workspaces hold back is refused at start-up
+  with a `MemoryError` naming both figures, before the weight upload rather than 20 minutes into it
+  with a malloc error. A step's images are now checked against the region as a sum over every
+  request of the step, which is what the region holds, so a step that overflows it together fails
+  its own requests instead of merging an earlier image's rows. The check runs on the step that
+  introduces the images — a prefill step, on both calls the engine can make — and never on a decode
+  step, so the earlier turns of a conversation keep answering. That turns a wrong answer into a
+  refusal for a request whose images need more than 1024 rows — the second 1280 x 800 image of a
+  conversation, for two — and a request that fits is unchanged
   (goals/vision-tower/18-vision-memory-is-not-in-the-reserve.md).
 - **DeepSeek-V4.1-Flash answers a question about one image.** The Gaudi runner runs the checkpoint's
   vision tower (the 32-block ViT and the 3 x 3 aligner) on the cards, and the embedding graph merges

@@ -30,6 +30,7 @@ LLM = DIM * 5  # the language model's hidden size, 5120
 MAXN = 9216  # 9 * the 1024 language tokens one image takes
 MAXLL = 1024  # max_image_tokens: one image's rows; a request's images stack after each other
 MAX_ALIGN_ROWS = 8 * MAXLL  # the align cache's rows: 8 images' rows staged aside (story 07)
+ALIGN_SLOTS = MAX_ALIGN_ROWS // MAXLL  # the align cache's images, named for the cost below
 TMAX = 2048  # the language model's prefill chunk (the merge's column bound)
 ALIGN_BYTES = LLM * MAXLL * 4  # the aligner region, bytes
 # The aligner's last GEMM writes this persistent staging buffer instead of a graph tensor, and the
@@ -40,7 +41,8 @@ ALIGN_BYTES = LLM * MAXLL * 4  # the aligner region, bytes
 # the rows into the region after the launch. The buffer carries headroom columns past the program's
 # ``nl`` because Synapse reports a PADDED maxSizes for a GEMM output, so the GEMM's stores run past
 # the declared columns.
-ABUF_COLS = MAXLL + 1024  # declared rows, plus the padding a GEMM's stores can reach
+ABUF_PAD = 1024  # the padding rows a GEMM's stores can reach past the declared rows
+ABUF_COLS = MAXLL + ABUF_PAD  # declared rows, plus the padding a GEMM's stores can reach
 ABUF_BYTES = LLM * ABUF_COLS * 4
 EPS = 1e-6
 
@@ -80,6 +82,52 @@ def sdpa_stats(scale: float = HDIM**-0.5, mode: int = 0) -> bytes:
 
 def align_grid(n: int) -> int:
     return -(-n // RATIO)
+
+
+def vision_bytes(maxll: int = MAXLL) -> int:
+    """The bytes one rank's vision tower keeps out of the KV arena, for a region of ``maxll``
+    aligner rows: every buffer ``VisionTower.__init__`` mallocs, each term written as the malloc
+    itself writes it. ``DeepSeekV41Gaudi.workspace_reserve`` adds it, so the reserve and the
+    buffers cannot disagree (story 18): only the region's row count appears twice, and a test
+    names it.
+
+    Three of the six buffers scale with the region (the aligner region, the aligner GEMM's staging
+    buffer, the align cache) and three do not (the two rope tables and the patch scratch), so the
+    cost is ``LLM * 4 * (2 + ALIGN_SLOTS) * maxll`` plus a fixed part."""
+    return (
+        2 * (HDIM * MAXN * 4)  # cs, sn: the grid's 2D rope tables
+        + KPATCH * 4 * MAXN  # patches: the uploaded patches
+        + LLM * 4 * maxll  # align: the aligner region
+        + LLM * 4 * (maxll + ABUF_PAD)  # abuf: the final aligner GEMM's staging buffer
+        + ALIGN_SLOTS * LLM * 4 * maxll  # slots: the align cache
+    )  # fmt: skip
+
+
+def fits_reserve(maxll: int, reserve: int) -> str | None:
+    """Why a region of ``maxll`` aligner rows does not fit a ``workspace_reserve`` of ``reserve``
+    bytes, or None when it does (story 18). The tower needs its buffers to be inside the memory the
+    model holds back from the arena: when they are not, the reserve no longer means what it says and
+    nothing else checks the fit, so ``DeepSeekV41Gaudi.__init__`` refuses the configuration before it
+    uploads the weights. The text names the two numbers and the row count that decides them.
+
+    A free function of two integers, so the check that raises it can run before the model has any
+    buffers of its own."""
+    cost = vision_bytes(maxll)
+    if cost <= reserve:
+        return None
+    return (
+        f"the vision tower's {cost} bytes per rank (MAXLL = {maxll} aligner rows) "
+        f"exceed the workspace reserve of {reserve} bytes that its buffers share "
+        f"with the step tables: lower MAXLL in vision.py, or raise context_length, "
+        f"which grows the reserve"
+    )
+
+
+def region_rows(media) -> int:
+    """The aligner rows a step's images need, summed over every image of every row of ``plan.media``
+    (``meta`` stacks them the same way). One request's images stack, and a step batches several
+    requests, so the region's bound is this sum and never one request's rows (story 18)."""
+    return sum(align_grid(image.n_vit_h) * align_grid(image.n_vit_w) for image in media_images(media))
 
 
 def cos_sin(n_h: int, n_w: int) -> np.ndarray:
@@ -305,7 +353,13 @@ class VisionTower:
         """Put every image of a plan's media into its own region rows, and return the fill's media
         rows (story 04: one request's images stay distinct; the launches are serial, so the shared
         patch and rope scratch needs no per-image copy). A repeat of an earlier image reuses its
-        staged rows and skips the tower (story 07); ``cache_counts`` shows the hits."""
+        staged rows and skips the tower (story 07); ``cache_counts`` shows the hits.
+
+        Story 18: this is the only Python that writes the aligner region, and
+        ``DeepSeekV41GaudiRunner._forward_vision`` is this file's only caller, so the step that
+        reaches an image's rows is the step that can pass the region's end. It checks that first
+        (``_check_region``, which also covers the runner's ``enqueue``); a step whose rows add up
+        past ``MAXLL`` is refused, never clamped."""
         meta = self.meta(media)
         images = media_images(media)
         for image, (_, _, _, base) in zip(images, meta, strict=True):

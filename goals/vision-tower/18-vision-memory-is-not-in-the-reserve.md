@@ -6,6 +6,15 @@ runtime was promised, and fails with a message that names the numbers.
 
 Requires: #2
 
+**Correction (2026-11-24), before you use any number here.** The `V` formula and every figure
+derived from it were wrong by a constant: the story wrote `103,219,200 + 204,800 * MAXLL`, and the
+`malloc` arguments in `vision.py:275-282` give `47,366,144 + 204,800 * MAXLL`. The old constant is
+53,304,448 bytes (50.8 MiB) too high, which inflated the 298 MiB share, the `MAXLL = 16863` row and
+the "60 slabs" figure below. The slope was right. Coordinator decision 1
+(`evidence/dispatch/decisions.md`) fixed the constant, and the implementation computes the term from
+the buffer constants rather than from either formula, so it cannot drift again. The tables below say
+what they now mean; the shipped `MAXLL = 1024` cost is 245.17 MiB, not 298 MiB.
+
 Found 2026-11-22, working through what story 17's alternative fix would cost.
 Story 17 refuses a request that needs more aligner rows than one step's region
 holds. The other way to fix that defect is to make the region bigger, and the
@@ -50,24 +59,27 @@ At `MAXLL = 1024` the vision buffers cost 245.17 MiB per rank:
 Three of those scale with `MAXLL` and three do not. The cost is therefore
 
 ```
-V(MAXLL) = 103,219,200 + 204,800 * MAXLL   bytes
+V(MAXLL) = 47,366,144 + 204,800 * MAXLL   bytes
 ```
 
-so a bigger region buys rows at 200 KiB per row per rank. The shipped
+(the three fixed buffers, `2 * HDIM * MAXN * 4 + KPATCH * 4 * MAXN + LLM * 4 * 1024`, plus the
+region, the staging buffer's declared rows and the 8 cache slots at `LLM * 4` per row each). The
+code computes it as `vision.vision_bytes`, term by term from the `malloc` calls above. So a bigger
+region buys rows at 200 KiB per row per rank. The shipped
 configuration is 8 cards at `context_length = 262144` (`deploy/models.py:294`),
 which puts `workspace_reserve` at 3.3125 GiB (`kmax = 266240`, `kb = 36864`, so
 the context term beats the 3 GiB floor by 320 MiB):
 
 | `MAXLL` | Vision per rank | Share of the 3.3125 GiB reserve |
 |---|---|---|
-| 1024 (today) | 298 MiB | 8.8% |
-| 2048 | 498 MiB | 14.7% |
-| 4096 | 898 MiB | 26.5% |
-| 8192 | 1698 MiB | 50.1% |
-| 16384 | 3298 MiB | 97.2% |
-| 16863 | 3.3125 GiB | 100% — the reserve exactly consumed |
+| 1024 (today) | 245.17 MiB | 7.2% |
+| 2048 | 445.17 MiB | 13.1% |
+| 4096 | 845.17 MiB | 24.9% |
+| 8192 | 1645.17 MiB | 48.5% |
+| 16384 | 3245.17 MiB | 95.7% |
+| 17135 | 3.3124 GiB | 100% — the largest region that still fits |
 
-`MAXLL = 2048` is what one request can need (see below), and it sits at 14.7%. The
+`MAXLL = 2048` is what one request can need (see below), and it sits at 13.1%. The
 useful range is wider than that once a batch is in flight, but nothing stops a
 reader from setting 16384, and the first symptom would be a malloc failure after
 the weights are resident.
@@ -94,17 +106,17 @@ rows. `MAXLL = TMAX` removes overflow for a single request by construction.
 **A batch.** That bound does not generalise, and an earlier draft of this story
 wrongly said it did. `build_step` pushes one payload per selected request
 (`crates/resin-core/src/engine.rs:2741`), and `_forward_vision`
-(`deepseek_v41/runner.py:313`) packs **every** image of **every** selected request
+(`deepseek_v41/runner.py`) packs **every** image of **every** selected request
 into the one region. Per-step demand is therefore a sum over concurrent requests,
 at most `B * TMAX` rows for batch size `B` (a loose ceiling: it holds when every
 request of the batch is an image request that fills its whole budget):
 
 | Concurrent requests | Rows wanted | `V(MAXLL)` per rank |
 |---|---|---|
-| 1 x 1280 x 800 | 620 | 0.21 GiB |
-| 8 mixed (one 1280 x 800, seven 672 x 672) | 2412 | 0.56 GiB |
-| 32 x 1280 x 800 | 19840 | 3.88 GiB |
-| 64 x 1280 x 800 (`max_batch_size`) | 39680 | 7.66 GiB |
+| 1 x 1280 x 800 | 620 | 0.16 GiB |
+| 8 mixed (one 1280 x 800, seven 672 x 672) | 2412 | 0.50 GiB |
+| 32 x 1280 x 800 | 19840 | 3.83 GiB |
+| 64 x 1280 x 800 (`max_batch_size`) | 39680 | 7.61 GiB |
 
 So `MAXLL = 2048` is a defensible starting value, not a proof of safety. It
 covers one request of any size and a batch only while the batch is small. Sizing
@@ -113,12 +125,20 @@ reading, which the reserve term makes visible instead of latent: the table above
 is the number that has to enter `V(MAXLL)`.
 
 **Every decode step, too.** `_forward_vision` runs for every step of a vision
-request, decode included, and `meta()` (`vision.py:402`) restacks all of the
+request, decode included, and `meta()` (`VisionTower.meta`) restacks all of the
 request's images each time. A decode step emits one token and still copies N
 images' rows into the region. So the demand is "all images of all live vision
 requests", at every step, not the images a step happens to introduce. Worth
 confirming on hardware: `resin:vision_cache_hits_total` should advance during
 decode while `resin:vision_images_total` does not.
+
+What that restack costs is bytes, not an answer: a decode step merges none of it.
+`media_table` lists an image only where the image's span overlaps the step's own
+positions (`start < pos0 + real && start + span > pos0`, `pos0` the row's context
+length, `crates/resin-gaudi/src/ds41/mod.rs:854-861`), and a decode row's one token
+sits past the prompt that holds the spans. So the rows a decode step restacks,
+clamped at the region's end like any other, are never read back. That is what lets
+the step guard key on the phase; see "Where the step's guard stands".
 
 None of this makes the conversation case work. Demand grows with the number of
 images in a conversation rather than with the step's own, so story 17's refusal is
@@ -142,7 +162,7 @@ much of the card is left after the arena, the state and the weights:
    reserve.
 4. If they *do* fit, they fit by taking what the reserve guarded for everything
    else, so the budget the operator believes in — "3.3 GiB is held back for
-   workspaces" — is short by 298 MiB. Nothing reports that.
+   workspaces" — is short by 245.17 MiB. Nothing reports that.
 
 The reserve is not a hard ceiling in either sense: it is not checked against
 vision, and it does not by itself produce a clean error.
@@ -153,7 +173,7 @@ Two paths are affected, and they differ in what is left over:
   `cache.py:170`). `capacity_for` returns `free // per - 2`: two slabs of slack,
   a slab being `own_slab_rows * 512` bytes. That is a few MiB
   (`window_block_rows` is `layers * 129` rounded up to 128, so ~8 KiB per layer),
-  against a vision cost of 298 MiB. The slack does not cover vision at all; the
+  against a vision cost of 245.17 MiB. The slack does not cover vision at all; the
   fit survives only because the workspace buffers do not consume their whole
   3.3 GiB reserve.
 - **Shared arena** (`deploy/serving.py:1598-1612`, and `plan_shared_arena`'s own
@@ -161,7 +181,7 @@ Two paths are affected, and they differ in what is left over:
   `free = memory_info() - reserve - scratch_bytes` and `plan_cache_capacity`
   applies `memory_utilization = 0.9` on top, which protects 10% of *total*
   memory — the larger figure, so this path has more room, not less. The missing
-  term still understates the reserve by the same 298 MiB.
+  term still understates the reserve by the same 245.17 MiB.
 
 ## What to change
 
@@ -190,41 +210,157 @@ if workspace > self.workspace_reserve:
 
 DeepSeek V4.1 has no equivalent, so its two failure modes are unguarded malls.
 The half of that check that belongs here: refuse at start-up, before the weight
-upload, when the vision cost exceeds the reserve.
+upload, when the vision cost exceeds the memory the buffers share with the
+workspaces. Measure it against the reserve *without* the vision term: once the
+term is part of `workspace_reserve`, comparing the cost with the whole reserve
+compares it with a figure that already contains it, and the check can never
+fire. `model.text_workspace_reserve` is that figure.
 
 ## Acceptance criteria
 
-- [ ] Given a vision build, when `workspace_reserve` is read, then it is larger
+Implemented 2026-11-24. The first three and the last are done hardware-free; the
+two that need a card wait for a window on typhon, and say so.
+
+- [x] Given a vision build, when `workspace_reserve` is read, then it is larger
       than the same build without vision by exactly the vision buffers'
       bytes, and it grows by 204,800 bytes per added aligner row. A hardware-free
       test asserts both, so the term cannot drift from the constants.
-- [ ] Given the shared-arena path with two models on a card, when the arena is
+      (`tests/test_vision_memory_in_the_workspace_reserve.py`; the term is
+      `vision.vision_bytes`, and one check adds the tower's own `malloc`
+      arguments and requires the two to agree)
+- [x] Given the shared-arena path with two models on a card, when the arena is
       planned, then the vision bytes are subtracted before the capacity is
       chosen. A test asserts that the planned capacity for a vision build is
       smaller than for the same build without vision, by at least the vision
       cost.
-- [ ] Given `MAXLL` set so large that `V(MAXLL)` exceeds `workspace_reserve`,
-      when the runner starts, then it raises `MemoryError` naming both numbers
-      **before** the weight upload, mirroring
-      `qwen3_5/model.py:617-619`. It must not be a `SynapseError` from
+      (`tests/test_vision_memory_in_the_shared_arena.py`, on the dry device of
+      `tests/test_gaudi_arena.py`. The other check there pins that all three fit
+      paths read the reserve and nothing vision-specific, which is why one term
+      covers all three. The dry-device check skips on a host where `resin-py`
+      does not build, so it is unverified here and pending on Linux)
+- [x] Given `MAXLL` set so large that `V(MAXLL)` exceeds the memory the buffers
+      share with the workspaces (`text_workspace_reserve`, not the whole
+      `workspace_reserve` — see "What to change"), when the runner starts, then
+      it raises `MemoryError` naming both numbers **before** the weight upload,
+      mirroring `qwen3_5/model.py:617-619`. It must not be a `SynapseError` from
       `rg_malloc`.
+      (`DeepSeekV41Gaudi._check_vision_reserve`, called from `__init__` beside
+      `_check_step_tables`. A full construction needs a checkpoint, so the test
+      pins the order structurally: the check precedes the only `_load` call)
 - [ ] Given the shipped configuration (`MAXLL = 1024`), when the server starts and
-      serves, then the KV capacity shrinks by at most the vision cost (298 MiB,
-      around 60 slabs), and story 17's probes still give the same answers.
+      serves, then the KV capacity shrinks by at most the vision cost (245.17 MiB,
+      95.7 slabs of DeepSeek-V4.1's 2.5625 MiB slab), and story 17's probes still
+      give the same answers. **Unmeasured**: no card was touched. Expect ~95
+      fewer slabs than the same build before this change.
 - [ ] Given `MAXLL` raised to `TMAX = 2048`, when a vision request runs, then the
-      reserve grows by 200 MiB (200 KiB per added row, 1024 rows added) and a
-      single request of up to 2048 aligner rows in one step is served.
-- [ ] Given a batch of vision requests, when the step is planned, then the row
+      reserve grows by 200 MiB (204,800 bytes per added row, 1024 rows added, from
+      the corrected formula above) and a single request of up to 2048 aligner rows
+      in one step is served. **Unmeasured**, and it needs `MAXLL` raised first,
+      which recompiles the vision recipes (see "Cost of a bigger region").
+- [x] Given a batch of vision requests, when the step is planned, then the row
       count checked against the region is the sum over the selected requests, not
       one request's rows. A hardware-free test builds a two-request step and
       asserts that the refusal uses the sum; the earlier single-request bound is
       recorded as insufficient in "What bounds a step".
+      (`_check_region` in `deepseek_v41/runner.py`, called by both `forward` and
+      `enqueue`, and `tests/test_vision_region_holds_the_step_not_one_request.py`
+      with `tests/test_vision_region_guard_covers_every_step_path.py`. The guard
+      is a step refusal, a plain `ValueError` before the tower runs, so the step
+      gate votes it and the Engine restores its cohort; a client sees a 500
+      until decision 3's mapping lands, and a 400 after)
+
+## Where the step's guard stands
+
+The guard is one method, `_check_region`, and the runner's two bound step calls each
+run it first:
+
+```python
+self.forward = self._forward_vision if self.model.cfg.vision else self.executor.forward
+self.enqueue = self._enqueue_vision if self.model.cfg.vision else self.executor.enqueue
+```
+
+**Why both.** The Engine makes one of the two calls per step and takes both off the
+runner object (`lib.rs:1630-1631`, called at `:1456` and `:1485`, and again at
+`:1367-1371` for a decode continuation). Overlap defaults on (`--overlap`,
+`deploy/serving.py:353-361`) and is enabled whenever the runner has an `enqueue`
+(`:1845`), so an `enqueue` bound straight to the executor — as commit `0c32c75` left
+it — left every step the Engine enqueued outside the guard. The coordinator found it.
+
+**Why the enqueue call cannot bring an image that needs packing.** Three lines of
+Rust, each pinned by a test:
+
+1. The Engine enqueues a plan only when it kept it as a continuation
+   (`lib.rs:1446-1451`), and `retain_continuation` keeps one only in the decode
+   phase and only over the rows of the batch already in flight, none of them
+   terminal (`engine.rs:1185-1199`) — rows whose prefill this Engine already ran.
+2. A plan that carries media is not one the executor will enqueue: `sync` in
+   `enqueue_call` includes `p.media.iter().any(Option::is_some)` and runs such a
+   plan through `forward_native` instead (`gaudi_ds41.rs:2211-2221`), the executor's
+   own synchronous step, which answers to `_forward_vision` whenever Python drives
+   the step.
+3. A continuation restacks the same images into the same rows, because `meta` is a
+   pure function of the plan's media. It adds no rows, so it cannot pass what the
+   step before it passed.
+
+So the check on `enqueue` guards a path that is safe today. It costs a phase test on
+a decode step, and it stops being dead the moment (1) or (2) changes — which is what
+`tests/test_vision_region_guard_covers_every_step_path.py` pins from the Rust.
+**Why the check keys on the phase and not on the media.** `plan.media` carries a
+request's image in its decode plans as well as in its prefill: `build_plan` clones
+the request's payload per row whatever the phase (`engine.rs:2742`) and `from_core`
+puts each payload's media in the plan (`planning.rs:8-12`). A guard keyed on the
+media would refuse the decode steps of a batch of image requests whose rows add up
+past the region — every turn of story 05's conversation — for rows no step reads. So
+a decode step is never refused, and the prefill step, which is the step that
+introduces an image's rows, always is.
+
+**Why not `check_plan`.** The executor's `check_plan` is the natural place by role — it
+is the "last line" that already refuses a text-only build's image plan — and it is the
+wrong place for a batch fact. A driver's synchronous forward checks it in `lead`,
+*before* the step frame goes to the followers, which is where a refusal belongs. An
+enqueue never reaches it: `lead` sends `OP_FORWARD` to `check_plan` and every other
+operation to `check_cache` (`gaudi_ds41.rs:2286-2290`). Rust cannot read `n_vit_h` and
+`n_vit_w` off a media object either, so `check_plan` would have to call back into
+Python for the sum. The Python side already has the rows, in the order the region will
+hold them, on every rank, before anything of the step launches: each rank computes the
+same sum from the same plan and raises the same `ValueError`, which is what story 15's
+vote needs to see a refusal rather than a fault.
+
+## What was built
+
+Three pieces, all hardware-free to check.
+
+- **The term.** `vision.vision_bytes(maxll)` states the tower's buffers, each term written as the
+  `malloc` above writes it, so the number and the buffers cannot part. `workspace_reserve` adds it
+  when the config has the tower, and `text_workspace_reserve` keeps the old figure for the check
+  below. The three fit paths needed no change: each already reads the property.
+- **The start-up refusal.** `DeepSeekV41Gaudi._check_vision_reserve`, called from `__init__` beside
+  `_check_step_tables` and so before `_load`. It raises `MemoryError` from
+  `vision.fits_reserve(MAXLL, text_workspace_reserve)`.
+- **The step's sum.** `vision.region_rows(plan.media)` adds `align_grid(n_vit_h) *
+  align_grid(n_vit_w)` over every image of every row, and `_check_region` refuses a
+  prefill step whose total passes `MAXLL`, before the tower runs. Both bound runner
+  calls, `forward` and `enqueue`, run it.
+
+**Where the sum is taken.** `_forward_vision` is the one place that already has the
+rows, in the order the region will hold them, on every rank, before anything of the
+step launches: each rank computes the same sum from the same plan and raises the same
+`ValueError`, which is what story 15's vote needs to see a refusal rather than a fault.
+`_enqueue_vision` runs the same `_check_region` before it delegates, so the path
+`check_plan` never sees is covered there. See "Where the step's guard stands" for both
+placements and for why a decode step is not refused.
+
+`check_plan` keeps its text-only-build refusal. That one states a fact about the build, is the same
+for every plan of a runner, and never depended on what a step happens to batch.
 
 ## What this does not fix
 
 The reserve term makes a bigger region *accounted*, not *sufficient*. Story 17's
-defect survives at any `MAXLL`, because `meta()` restacks the whole request each
-step:
+defect survives at any `MAXLL`, because `meta()` restacks the whole request at each
+prefill step: a conversation's second image starts at a region row past the first,
+and past `MAXLL` its span merges another image's rows. The decode steps between turns
+are not part of it — they merge nothing (see "What bounds a step") — so the ceiling is
+reached once per added image, at that image's prefill, not once per token.
 
 | `MAXLL` | Largest conversation at 100 x 100 | Largest at 1280 x 800 |
 |---|---|---|
