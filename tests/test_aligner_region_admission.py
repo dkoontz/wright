@@ -29,7 +29,6 @@ from __future__ import annotations
 import ast
 import io
 import re
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +39,7 @@ from scripts.check_vision_pin import engine_geometry
 
 try:
     from resin.recipe import Image, Message, Role, Text, get_native_recipe
+
 except (ImportError, AttributeError):  # no built native extension on this host
     from typing import Any
 
@@ -53,7 +53,12 @@ NATIVE = (ROOT / "crates/resin-py/src/recipe.rs").read_text()
 PREPROCESS = (ROOT / "crates/resin-py/src/media_preprocess.rs").read_text()
 
 needs_native = pytest.mark.skipif(
-    "resin._resin" not in sys.modules,
+    # The import above is the test, not the presence of the module: a stale
+    # `resin/_resin.abi3.so` from an older build registers `resin._resin` in
+    # `sys.modules` and then fails to expose a name this tree needs, so a
+    # `"resin._resin" in sys.modules` check would run these tests on a host
+    # that cannot serve them and report failures that are not the code's.
+    get_native_recipe is None,
     reason="needs the built resin._resin; resin-py does not compile on macOS",
 )
 
