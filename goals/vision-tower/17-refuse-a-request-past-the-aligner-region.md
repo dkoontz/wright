@@ -116,6 +116,20 @@ line it is on.
 
 ## Acceptance criteria
 
+**Amendment (2026-11-24), the third criterion.** As first written it required 4 x 700 x 700 and
+2 x 1280 x 800 to still be served. Those requests need 1156 and 1240 aligner rows, past the 1024
+this story's fix refuses against, so serving them was the defect, not a behaviour to keep: the
+sweep shows them reading at 157 of 289 and 404 of 620 rows inside the region, which the story's
+own prose calls unreliable in a way a client cannot predict. The report's "Largest n read" column
+counted them because a partially inside image still answers *sometimes*.
+
+Two workers and the coordinator reached this independently. The owner chose to keep `MAXLL = 1024`
+rather than grow the region, so the criterion now asks that the *fitting* requests keep working:
+6 x 100 x 100 (1014 rows) and 4 x 672 x 672 (1024 rows exactly) must still be served and still read
+at their baseline, and the largest request each measured size admits is 3 x 700 x 700 and 1 x
+1280 x 800. The refused counts are documented as a deliberate change in `CHANGELOG.md`, so an app
+developer meets a 400 with numbers instead of a 200 with another image's content.
+
 - [ ] Given a request whose images need more than `MAXLL` aligner rows in one
       step, when I POST it, then the request is refused at admission with HTTP 400
       and an `invalid_request_error` whose message names the rows the request
@@ -124,10 +138,11 @@ line it is on.
       other in-flight and later requests complete (story 14 and story 15 already
       prove this path for other admission refusals; this request must use it).
 - [ ] Given a request whose images fit the region, when I ask about each image by
-      position, then every image's answer tracks its own content. No request that
-      works today may start failing: 2 x 1280 x 800, 4 x 700 x 700 and 6 x
-      100 x 100 must still be served, and each position must read at its size's
-      baseline in `evidence/aligner-region-1122/sweep.txt`.
+      position, then every image's answer tracks its own content. 6 x 100 x 100
+      (1014 rows) and 4 x 672 x 672 (1024 rows, the limit exactly) must still be
+      served, and each position must read at its size's baseline in
+      `evidence/aligner-region-1122/sweep.txt`. See the amendment above for why
+      4 x 700 x 700 and 2 x 1280 x 800 are refused instead of served.
 - [ ] Given one image per request, when I probe at 100, 560, 672, 840 and 1280 x 800,
       then every turn passes. The check must not reject a single image, which is
       capped at `max_image_tokens = 1024` by geometry and always fits this region.
