@@ -7,11 +7,57 @@ cache and for running the model on fewer cards.
 Status: not started. Every line reference below was checked against the tree at
 the time of writing.
 
+## Branch and worktree
+
+All work for this plan lands on a new branch, `engram-offload`, in its own
+git worktree. Do not develop it on `vision-tower` or `main`.
+
+Create them from this repository's root:
+
+```bash
+git worktree add ../wright.engram-offload -b engram-offload vision-tower
+```
+
+Two decisions that the command above encodes:
+
+- **Base is `vision-tower`, not `main`.** At the time of writing `main` is 93
+  commits behind, and the plan's line references are only correct against
+  `vision-tower` (`902d5b4`). Checked: `model.py:757` is `_load_table` on
+  `vision-tower` and an unrelated line on `main`. A branch from `main` makes
+  every reference in this document wrong, and it lacks the vision work that the
+  ds41 files depend on.
+- **The worktree sits beside the main checkout.** `../wright.engram-offload`
+  from the repository root. Sibling-directory worktrees are the convention
+  already in use on this machine (`chorus.worktrees`, `dashquest.worktrees`,
+  `omki.worktrees`).
+
+The plan file itself lives on `vision-tower` and travels to the new branch with
+the base commit. Do not copy it by hand.
+
+It has no commit of its own yet. The file arrived on `vision-tower` inside an
+unrelated vision commit (`902d5b4`). Check `git log --
+goals/engram-host-offload/PLAN.md` before you branch, so this update reaches the
+new branch. If it does not show the update, commit this file on `vision-tower`
+first.
+
+Notes on the worktree:
+
+- The virtual environment and the compiled native extension are per-checkout.
+  Run `uv sync --locked --no-default-groups --group gaudi-dev` and
+  `uv run python scripts/rust_build_and_types.py` inside the new worktree before
+  the first Rust step. `resin-py` does not build on macOS, so the Rust steps need
+  the Linux host.
+- Recipes are cached by content under `~/.cache/resin/`, which the worktree
+  shares with the main checkout. Expect no recompile from the shared cache
+  except where step 2 changes a graph's identity.
+- When the branch merges, delete the worktree with
+  `git worktree remove ../wright.engram-offload`.
+
 ## Scope
 
 Three things change. Nothing else does.
 
-1. Where the table bytes are stored: system RAM, one eighth per rank.
+1. Where the table bytes live: system RAM, one eighth per rank.
 2. How the per-step rows reach the card: one upload per layer per step.
 3. How `eg_gather` finds a row: by its position in the step's staging buffer,
    not by its global table row.
@@ -91,8 +137,8 @@ staging pairs, the arrays alias and a stale row can be read.
 - Host store: an anonymous `mmap` of 23.25 GiB per process, filled once at load
   by `engram_table` (`weights.py:279`) in its existing chunks. This is ordinary
   page-cache-backed RAM. Do **not** use `synHostMalloc` (`synapse/runtime.py:240`)
-  for it: 186 GiB of pinned memory across 8 processes is exactly what must be
-  avoided. Pin only the small staging buffers.
+  for it. 186 GiB of pinned memory across 8 processes is what must be avoided.
+  Pin only the small staging buffers.
 - Card staging: `(256, J*T)` FP8 plus `(J*T,)` f32 per layer, allocated per step
   shape in `_buffers` (`model.py:772`). Same tensor shapes as today, so the
   kernel's tensor description does not change.
@@ -137,7 +183,7 @@ The host cannot gather rows it cannot name. Two paths exist:
 - **Prefill.** The ids are already on the host: `engram_ids`
   (`ds41/mod.rs:1073`) runs in `fill_tokens` and writes `Tables.engram_ids`
   (`ds41/mod.rs:129`). No change.
-- **Decode.** The ids are computed on the card by `eg_hash.c` precisely so that a
+- **Decode.** The card computes the ids with `eg_hash.c`, so that a
   continuation never needs tokens on the host. That is what lets `enqueue`
   pipeline a step (`gaudi_ds41.rs:2250`, where `fill_tokens` is skipped and the
   step reads the previous step's samples).
@@ -189,8 +235,8 @@ and can land first.
    in `fill_tokens` (`ds41/mod.rs:753`): map each id to its shard offset, copy
    `J*T` records from the store into the pinned staging, zero the rows outside
    the shard.
-   - [ ] Given a step's ids, when staging is filled, then every in-shard row
-     equals its store record and every out-of-shard row is zero. Hardware-free.
+   - [ ] Given a step's ids, when the fill runs, then every in-shard row equals
+     its store record and every out-of-shard row is zero. Hardware-free.
 
 4. **Upload in the step program.** Emit `Op::Upload` before each layer's
    `ops["eg_gather"]` launch (`model.py:1468-1476`), with the pinned copy and its
@@ -208,9 +254,9 @@ and can land first.
 
 6. **Measure the overlap cost.** Run the decode grid of
    `docs/performance.md:313` with and without `--no-overlap`.
-   - [ ] Given the same prompts, when the server runs with overlap off, then
-     decode throughput at 1, 2, and 8 requests is recorded in this file **with
-     the numbers**, and the change is accepted or rejected on them. Card check.
+   - [ ] Given the same prompts, when the server runs with overlap off, then this
+     file records decode throughput at 1, 2, and 8 requests **with the numbers**,
+     and those numbers accept or reject the change. Card check.
 
 7. **Weight and arena accounting.** Update the DeepSeek TODO in
    `README.md:1674`, which currently states this as an unstarted idea, and record
@@ -220,9 +266,9 @@ and can land first.
 
 ## Risks
 
-- **Overlap loss.** Unmeasured. Step 6 decides whether this is worth shipping.
-  Detection: the decode numbers at 1 to 2 requests, which is where overlap helps
-  most (`docs/scheduler.md:218`).
+- **Overlap loss.** Unmeasured. Step 6 decides whether this is worth shipping. It
+  reads the decode numbers at 1 to 2 requests, which is where overlap helps most
+  (`docs/scheduler.md:218`).
 - **Prefill bandwidth.** 24.4 MiB per rank per 2048-token chunk. At about 8,000
   tok/s a chunk is about 256 ms, so this is a few percent of the link. Measure it
   in step 4 rather than assume it.
@@ -238,12 +284,12 @@ and can land first.
 
 - **Should the store be built once and reused, or rebuilt at every start?**
   Rebuilding costs one pass over 188.8 GiB of checkpoint per start. A converted
-  side-car on disk, validated by checkpoint revision, would make the start
-  faster but adds a second on-disk artifact of 186 GiB. Not decided here.
+  side-car on disk, checked against the checkpoint revision, would make the start
+  faster. It also adds a second on-disk artifact of 186 GiB. Not decided here.
 - **Does the store live in the serving process, or in a shared segment?** Each
   rank keeps its own eighth, as decided, so no sharing is needed. A shared
-  segment only becomes relevant if several models of the card layout want the
-  same tables.
+  segment only matters if several models of one card layout want the same
+  tables.
 - **Does 4 cards become reachable?** With 23.25 GiB freed per card, the remaining
   weights are 71.6 GiB per card at 4 ranks against 35.8 GiB at 8. That is a
   second, larger question, and it is out of scope here. It is the reason the
