@@ -37,15 +37,19 @@ Tests, all without a card. `crates/resin-core/src/scheduler.rs` has seven new te
 `media_decode_rows_share_a_cohort`, and `a_sole_media_prefill_runs_alone`.
 `crates/resin-core/tests/engine.rs` has `a_media_carrying_prefill_runs_in_a_plan_of_its_own` (a
 submission with a non-empty `atomic_prefill_spans` beside a plain one takes two prefill plans, and
-the two still decode in one) and `two_plain_prefills_still_share_a_plan`. The Engine test was
-checked against the unfixed code too: with `prefill_alone` answering `false` it fails on
-`left: [1, 2], right: [1]`, so it pins the rule and not just the plumbing.
+the two still decode in one), `two_media_carrying_prefills_never_share_a_plan` (two such submissions
+take two one-row prefill plans and one shared decode plan, which is the 2 x 1280 x 800 case the story
+exists for), and `two_plain_prefills_still_share_a_plan`. All three were checked against the unfixed
+code: with `prefill_alone` answering `false` the first two fail on `left: [1, 2], right: [1]`, and
+with the scheduler rule bypassed the two-media test fails on `build_plan`'s invariant
+(`scheduler selected more than one media-carrying request into a prefill step`), so the assertion is
+reachable rather than decoration.
 
 Exact check results on this machine (macOS, no Gaudi cards):
 
 - `cargo fmt --all -- --check`: exit 0, no diff.
 - `cargo clippy --locked -p resin-core --all-targets -- -D warnings`: clean.
-- `cargo test --locked -p resin-core`: 131 passed in the library target, then 5, 33, 4, 7, 2 and 7
+- `cargo test --locked -p resin-core`: 131 passed in the library target, then 5, 34, 4, 7, 2 and 7
   passed in the integration targets, and 0 doc-tests. 0 failed anywhere.
 - `cargo clippy --locked -p resin-gaudi --all-targets -- -D warnings`: clean.
 - `cargo test --locked -p resin-gaudi`: 50 passed, 0 failed.

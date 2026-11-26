@@ -169,9 +169,10 @@ Card criteria need a Typhon window. Nothing here is checked yet.
   a text row costs the region nothing and a prefill step carries one row, so there is no cohort
   to forbid.
 
-The hardware-free criterion is green: `cargo test --locked -p resin-core` runs the
-`prefill_alone_tests` module in `crates/resin-core/src/scheduler.rs` and
-`a_media_carrying_prefill_runs_in_a_plan_of_its_own` in `crates/resin-core/tests/engine.rs`.
+The hardware-free criterion is green: `cargo test --locked -p resin-core` runs the seven
+`prefill_alone` tests in `crates/resin-core/src/scheduler.rs`, plus
+`a_media_carrying_prefill_runs_in_a_plan_of_its_own`, `two_media_carrying_prefills_never_share_a_plan`
+and `two_plain_prefills_still_share_a_plan` in `crates/resin-core/tests/engine.rs`.
 
 ### Card window: the commands to run
 
