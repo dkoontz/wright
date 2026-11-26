@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Fixed: two image requests in flight no longer refuse each other.** One step's aligner region holds
+  1024 rows and a step could carry several requests, so two requests whose images each fit were
+  refused together: 2 x 1280 x 800 came back 400 with "the step's images need 1240 aligner rows"
+  although either one alone was served. A prefill step now carries one media-carrying request's rows
+  and no other request's rows, so a step's row sum is one request's row sum and only the request's
+  own images can refuse it. The cost is image throughput under load: image prefills serialise, so a
+  queue of N large screenshots waits N tower passes instead of sharing one. Text is unaffected, because
+  text prefills still batch. A request whose own images overflow the region is still refused, with the
+  same message (goals/vision-tower/20-one-image-request-per-step.md).
+
 - **Wright now needs Python 3.13 or later.** `requires-python` was `>=3.11`, but `uv` picked the
   interpreter itself and every supported path landed on 3.13 except a card host whose system Python
   was 3.12 — Ubuntu 24.04, which `docs/install.md` recommends. On 3.11 and 3.12,

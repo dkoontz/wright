@@ -320,13 +320,22 @@ class DeepSeekV41GaudiRunner:
 
 
     def _check_region(self, plan) -> None:
-        """Story 18: refuse a step whose images add up past the aligner region, before either
-        runner call runs any of it.
+        """Story 20: a backstop assertion. After the scheduler runs one media-carrying request per
+        prefill step, a step's row sum is one request's row sum, so this can no longer fire for a
+        legal request. It stays as the one guard that survives a bug in that rule.
 
         The region is one buffer of `MAXLL` rows that a step's images stack into (`VisionTower.meta`),
-        and a step batches several requests, so the bound is the rows they add up to, never one
-        request's rows. Admission sees one request at a time and cannot compute the sum (story 17), so
-        the step is the only place that can see it.
+        so the bound this check states is the sum over the step, never one request's rows. Both bounds
+        now coincide: `crates/resin-core/src/scheduler.rs::cohort_identity` gives an item whose
+        `prefill_alone` answers true — a request with a non-empty `atomic_prefill_spans`, which is
+        exactly a prompt that carries media spans — a prefill cohort of exactly itself, and
+        `build_plan` refuses a prefill plan that carries two such requests. `plan.media` for one
+        request is that request's images, so the sum over the step is the sum over the request, and
+        story 17's admission check (`crates/resin-recipe/src/media/deepseek.rs::check_align_rows`) is
+        the only bound that can refuse a client. Story 18 put this sum here because admission sees one
+        request at a time; that reasoning still holds as an assertion, because a request whose own
+        images overflow the region is still refused (story 17), and this catches the case the scheduler
+        rule should have prevented.
 
         Check a prefill step, and only a prefill step, because only a step that reaches an image's token
         span puts that image's rows in the region or reads them back. A decode step's one token sits
@@ -338,7 +347,10 @@ class DeepSeekV41GaudiRunner:
         resin-core/src/engine.rs:2742, and `from_core` puts each payload's media in the plan,
         resin-py/src/planning.rs:8-12), so a decode step of a conversation that had an image does arrive
         carrying it, and refusing on the sum there would break story 05: an image stays in the
-        conversation long past the region's row count. So the phase decides, never the media.
+        conversation long past the region's row count. So the phase decides, never the media. A decode
+        step of 1200 such rows is ordinary (a batch of two 600-row image requests, decoding) and must
+        pass, which the phase test above is for: the scheduler's rule is a prefill rule, and its decode
+        cohorts still key on `batch_key` alone.
 
         Why the enqueue call also runs it: the Engine enqueues a plan only when it kept it as a
         continuation (lib.rs:1446-1451), and it keeps one only over the rows of the batch already in
@@ -347,14 +359,14 @@ class DeepSeekV41GaudiRunner:
         executor's own `enqueue` runs such a plan synchronously instead: the `sync` test includes
         `p.media.iter().any(Option::is_some)` and goes to `forward_native` (gaudi_ds41.rs:2211-2221), and
         `forward_native` answers to `_forward_vision` whenever Python drives the step. A step the
-        enqueue call takes can add no row the step before it did not already add. A decode step of
-        1200 such rows is ordinary (a batch of two 600-row image requests, decoding) and must pass,
-        which the phase test above is for. It runs the check anyway, so a change to either of those two
-        facts cannot open the path silently.
+        enqueue call takes can add no row the step before it did not already add. It runs the check
+        anyway, so a change to either of those two facts cannot open the path silently.
 
         Refuse before any device work, so a refused step launches nothing and changes nothing (story
         14, story 15), and name the two counts. A plain `ValueError` is a step refusal: the step gate
-        votes it across the ranks and the Engine restores the cohort."""
+        votes it across the ranks and the Engine restores the cohort. It should never fire after story
+        20; see goals/vision-tower/20-one-image-request-per-step.md.
+        """
         if plan is None or plan.phase == BatchPhase.DECODE:
             return
         rows = region_rows(plan.media)

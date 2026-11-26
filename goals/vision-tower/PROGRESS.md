@@ -3,6 +3,80 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-26 — One image request per prefill step (pi worker)
+
+**A prefill step carries one media-carrying request's rows and no other request's rows.** Two image
+requests in flight no longer refuse each other, so story 17's admission check is the only bound that
+can refuse a client. The card criteria are unrun and wait for a Typhon window.
+
+- `Schedulable` gained `prefill_alone`, a defaulted method that answers `false`, so every other
+  implementor keeps compiling. `Request::prefill_alone` answers
+  `!self.atomic_prefill_spans.is_empty()`, which is non-empty exactly when the prompt carries media
+  spans, so the rule is model-agnostic and keys off the request rather than off `plan.media`.
+- `crates/resin-core/src/scheduler.rs` gained the private `CohortIdentity`, with two variants: `Key`
+  for the `(phase, batch_key)` pair the scheduler has always grouped on, and `Alone(turn)` for a
+  `prefill_alone` item in prefill. The helper `cohort_identity(item, phase)` answers the one
+  question every cohort filter asks. It returns `Alone` only when the selected phase is prefill and
+  the item is prefilling, so decode keeps cohorting on `batch_key` and two 600-image conversations
+  still decode in one step. `prefill_alone` is read in that helper and nowhere else. The four
+  filters that compare against an anchor, in `selected_identities` (the running-prefill fill branch,
+  the fresh-prefill branch, and the waiting/decode branch), plus `running_identities` and
+  `running_phase_identities`, all compare identities now, so no site can miss the rule.
+- `build_plan` in `crates/resin-core/src/engine.rs` checks the matching invariant: a plan whose phase
+  is prefill and that holds more than one request with a non-empty `atomic_prefill_spans` is an
+  internal error. The rule is thus a checked plan invariant, and the check should never fire.
+- `_check_region` in `models/gaudi/resin_models_gaudi/deepseek_v41/runner.py` keeps its phase test,
+  its `ValueError`, and its message. Only its docstring changed: it is a backstop assertion now,
+  because a prefill step's row sum is one request's row sum after this change, and it remains the
+  one guard that survives a bug in the new rule.
+
+Tests, all without a card. `crates/resin-core/src/scheduler.rs` has seven new tests:
+`two_media_prefills_are_not_one_cohort` (the first runs alone and the second is still ready),
+`two_text_prefills_share_a_cohort`, `media_and_text_prefills_never_share_a_cohort_in_either_order`,
+`an_admitted_text_prefill_picks_up_no_media_row`, `an_admitted_media_prefill_picks_up_nothing`,
+`media_decode_rows_share_a_cohort`, and `a_sole_media_prefill_runs_alone`.
+`crates/resin-core/tests/engine.rs` has `a_media_carrying_prefill_runs_in_a_plan_of_its_own` (a
+submission with a non-empty `atomic_prefill_spans` beside a plain one takes two prefill plans, and
+the two still decode in one) and `two_plain_prefills_still_share_a_plan`. The Engine test was
+checked against the unfixed code too: with `prefill_alone` answering `false` it fails on
+`left: [1, 2], right: [1]`, so it pins the rule and not just the plumbing.
+
+Exact check results on this machine (macOS, no Gaudi cards):
+
+- `cargo fmt --all -- --check`: exit 0, no diff.
+- `cargo clippy --locked -p resin-core --all-targets -- -D warnings`: clean.
+- `cargo test --locked -p resin-core`: 131 passed in the library target, then 5, 33, 4, 7, 2 and 7
+  passed in the integration targets, and 0 doc-tests. 0 failed anywhere.
+- `cargo clippy --locked -p resin-gaudi --all-targets -- -D warnings`: clean.
+- `cargo test --locked -p resin-gaudi`: 50 passed, 0 failed.
+- `uv run --no-sync ruff check .`: `All checks passed!`
+- `uv run --no-sync ty check`: `All checks passed!` after the project root was added to the
+  environment's path, because `.venv` had no editable install of this checkout. At the base commit
+  the same environment reports the same two `unresolved-import` diagnostics, so the difference is
+  the environment and not this change.
+
+No Python test encoded the old behavior. The listed files that submit `media=` and assert one
+prefill plan (`tests/test_scheduler.py`, `tests/test_flat_cache.py`,
+`tests/test_recipe_media_preparation.py`, `tests/test_distributed.py`,
+`tests/test_distributed_transport.py`) submit media whose `token_spans` is empty, and an empty span
+list is text: those rows still batch. `tests/test_flat_cache.py` does submit one
+`MediaTokenSpan`, but only one request, so its plan is a cohort of one either way.
+
+**Still open**: every card criterion of story 20. They are the four burst and regression cases in
+`20-one-image-request-per-step.md`, and the file now carries the exact command block a Typhon window
+runs, including `time` on each `burst.py` so the N-concurrent case records its wall time. Nothing
+here touched `MAXLL`, admission, story 17's per-request ceiling, the aligner region, the vision
+tower, or the media table.
+
+### One correction recorded in story 20
+
+Story 20's dated "Correction (2026-11-26)" paragraph infers from `ds41::fill`'s refusal of a
+`Rows` of more than one row (`crates/resin-gaudi/src/ds41/mod.rs:289`) that "a prefill step carries
+one request's chunk in any case". That inference is wrong. The executor's `prefill_row`
+(`crates/resin-py/src/gaudi_ds41.rs:1241`) loops the plan's rows and builds one one-row `Rows` per
+row, so a plan carries several requests. The measured 1240-row step is the proof. A note under the
+paragraph now says this, and the paragraph itself is unchanged.
+
 ## 2026-11-26 — Story 19 fixed without a card (coordinator)
 
 **The media table has a row now**, and the two-requests-one-step wrong answer is closed in code.

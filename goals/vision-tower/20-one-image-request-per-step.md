@@ -68,6 +68,16 @@ Two facts make the mixed case unreachable anyway, for completeness: a step never
 refuses a prefill `Rows` of more than one row (`ds41/mod.rs:289`), so a prefill step carries one
 request's chunk in any case.
 
+**Note (2026-11-26), on the second fact.** The `Rows` bound is real, but it bounds a *fill*, not a
+*plan*. The executor's `prefill_row` (`crates/resin-py/src/gaudi_ds41.rs:1241`) takes one plan row
+index and builds one one-row `Rows` for that row. The executor calls it once per plan row, so one
+prefill plan can carry several requests. The earlier sentence's "in any case" does not hold.
+
+The measured step is the proof. `the step's images need 1240 aligner rows` is two 1280 x 800
+requests' 620 rows each in one prefill step, which is how `_check_region` came to see a sum over two
+requests. The rule below is thus needed. The exemption for text rows stands on the paragraph above
+it, where a text row adds no aligner rows, and not on this fact.
+
 So the rule is exactly what its title says: **a step runs one image request's images and no other
 row's image.** It needs no text-row clause, and adding one would have been a guard against a sum
 that cannot occur.
@@ -152,12 +162,57 @@ Card criteria need a Typhon window. Nothing here is checked yet.
 
   story 04 and story 07 re-run green on the card, and a two-request decode batch of image
   conversations keeps its answers.
-- [ ] Given a hardware-free test of the rule, when two image-carrying requests are ready at once,
+- [x] Given a hardware-free test of the rule, when two image-carrying requests are ready at once,
 
   then they are not selected into one prefill cohort, and two text requests still are. Written
   against `Scheduler` directly, so it needs no card. The text-plus-image case is not a criterion:
   a text row costs the region nothing and a prefill step carries one row, so there is no cohort
   to forbid.
+
+The hardware-free criterion is green: `cargo test --locked -p resin-core` runs the
+`prefill_alone_tests` module in `crates/resin-core/src/scheduler.rs` and
+`a_media_carrying_prefill_runs_in_a_plan_of_its_own` in `crates/resin-core/tests/engine.rs`.
+
+### Card window: the commands to run
+
+Nothing below has run. Paste this block into a Typhon window that serves `ds41-vision` from this
+branch on 8 cards. `burst.py` is `goals/vision-tower/evidence/aligner-region-1125/burst.py` and
+takes the server URL, so start it at `http://typhon.lan:8083/v1` and change the host if the window
+serves elsewhere.
+
+```sh
+# 0. The server answers before anything else is measured.
+uv run --no-sync python scripts/check_server.py http://typhon.lan:8083/v1 \
+    --image docs/images/red42.png --output artifacts/story20-start.json
+
+# 1. Two 1280 x 800 requests at once: the case that reads 400 today must read 2/2 with no swap.
+time uv run --no-sync python goals/vision-tower/evidence/aligner-region-1125/burst.py \
+    http://typhon.lan:8083/v1 --count 2 --size 1280x800 --delay 0
+
+# 2. Two 100 x 100 requests at once: well under the old sum, so step 1 really reached it.
+time uv run --no-sync python goals/vision-tower/evidence/aligner-region-1125/burst.py \
+    http://typhon.lan:8083/v1 --count 2 --size 100x100 --delay 0
+
+# 3. N concurrent large screenshots, timed: the serialisation cost, recorded either way.
+time uv run --no-sync python goals/vision-tower/evidence/aligner-region-1125/burst.py \
+    http://typhon.lan:8083/v1 --count 4 --size 1280x800 --delay 0
+
+# 4. Text beside an image (staggered so both phases are live), and a text-only prefill
+#    against this build's own baseline.
+time uv run --no-sync python goals/vision-tower/evidence/aligner-region-1125/burst.py \
+    http://typhon.lan:8083/v1 --count 2 --size 1280x800 --delay 0.1
+time uv run --no-sync python scripts/bench.py --help   # then the text-only prefill run it names
+
+# 5. Decode is untouched: stories 04 and 07 again, and a decode batch of two image
+#    conversations.
+uv run --no-sync python scripts/check_server.py http://typhon.lan:8083/v1 \
+    --image docs/images/red42.png --output artifacts/story20-end.json
+uv run --no-sync python -m pytest -q models/gaudi/tests
+```
+
+Read the server log after runs 1 through 4 too. The message `the step's images need ... past the
+1024 the vision region holds` must not appear for a request whose own images fit, because after this
+story `_check_region` is a backstop only.
 
 ## What this does not fix
 
