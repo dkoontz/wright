@@ -144,6 +144,23 @@ asks of the region. Earlier builds answered such a request with HTTP 200 and wro
 because rows past the region took the place of an earlier image.
 [The measurements](../goals/vision-tower/reports/aligner-region-cap.md) record that behavior.
 
+### Requests that run together share a step
+
+The limit is per step, and a step can carry more than one request. The engine counts the rows of
+every image it runs together, so **two requests whose images each fit can still be refused when
+the server runs them in one step**: two 1280 x 800 screenshots (620 rows each) in flight together
+come back 400 with `the step's images need 1240 aligner rows`, although either one sent alone is
+served. Retry, or send them one at a time.
+
+**Known defect: concurrent image requests can answer the wrong image.** Two one-image requests that
+the server puts in one step both describe one of the two images, and both return HTTP 200. Sent
+0.1 s apart, so each gets a step of its own, both are correct. Until
+[story 19](../goals/vision-tower/19-two-image-requests-in-one-step-answer-one-image.md) lands, send
+image requests one at a time if the answer must be right. Images inside one request, and images
+across the turns of one conversation, are unaffected:
+[../goals/vision-tower/reports/step-batch-image-cross-talk.md](../goals/vision-tower/reports/step-batch-image-cross-talk.md)
+records what was measured and what was ruled out.
+
 ## Evidence
 
 Every answer above is the raw `choices[0].message.content`, copied verbatim from

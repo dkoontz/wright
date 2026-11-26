@@ -132,6 +132,20 @@ requests", at every step, not the images a step happens to introduce. Worth
 confirming on hardware: `resin:vision_cache_hits_total` should advance during
 decode while `resin:vision_images_total` does not.
 
+**What a batch sum is worth to a client, measured.** The shipped 8-card layout runs
+`attn_dp_rank = 0` on all eight ranks (`attn_dp = 1`, one replica), so every admitted
+image request is a candidate for the same step. DP does not help a client, and a step
+of just **two** image requests already misreads: each answers the other's image
+(story 19). Refusing on a batch sum does fire for a pair that would otherwise be served,
+at two 620-row images (`400 ... the step's images need 1240 aligner rows`), while
+two 256-row and two 475-row images in one step pass the check and answer correctly.
+Measured 2026-11-26 with `evidence/aligner-region-1125/burst.py`; the wrong answers
+and what they rule out are
+[reports/step-batch-image-cross-talk.md](reports/step-batch-image-cross-talk.md),
+which is its own story (#19) and not a gap in the accounting here. The step sum is
+still the right bound for the region; it just is not the bound that keeps a batch
+correct.
+
 What that restack costs is bytes, not an answer: a decode step merges none of it.
 `media_table` lists an image only where the image's span overlaps the step's own
 positions (`start < pos0 + real && start + span > pos0`, `pos0` the row's context

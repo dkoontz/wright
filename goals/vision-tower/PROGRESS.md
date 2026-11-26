@@ -3,6 +3,94 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-26 — Stories 17 and 18 verified on Typhon; story 19 opened (card window)
+
+The Typhon window opened. Deployed `0e863b8` to `~/inference/wright-vision/ds4.1/repo`
+(`scripts/sync-typhon.sh`, then `scripts/build_gaudi.sh --dev`) and ran both stories' card
+criteria. Results: [evidence/aligner-region-1125/results.md](evidence/aligner-region-1125/results.md).
+
+**Story 17 is done.** Every image count that fits one step's 1024-row region is served and every
+count past it is refused with HTTP 400 and both numbers — at 100 x 100, 672 x 672, 700 x 700 and
+1280 x 800. A refusal sent beside a live request leaves the live one, the next one and `/health`
+alone. One image per request is served at all five sizes. The fitting requests still read: 6 x 100
+x 100 follows its label 8/8 at *every* position, and 4 x 672 x 672 6/8 at every position, which is
+672 x 672's own baseline in the 11-22 sweep (a blocky glyph misread, not a dropped image — a
+dropped image reads 0/8 whatever its label). `evidence/aligner-region-1125/positions.py` asks each
+position, which the last-image-only probe never did; that is why the 6/8 could be missed.
+
+**Story 18's KV criterion is measured.** Same cards, same checkpoint, same flags: 8598 slabs before,
+8510 after. 88 slabs x `5632 x 512` = 242.0 MiB against the 245.17 MiB the tower costs, 98.7% of it,
+the remainder `capacity_for`'s two-slab slack. The step guard also fires live and the server
+survives 37 refusals with no poisoned Engine — but see story 19 for what the batch case exposed.
+
+### Three Linux-only test bugs, all found and fixed
+
+The merge's own note said the 26 skipped tests need the built extension. Running them on Linux
+found three that do not pass there, none of them a story 17 or 18 defect:
+
+- `tests/test_distributed_http.py::_post` read an `HTTPError`'s body to build a diagnostic note.
+  `HTTPError.fp` and the wrapper's `file` are one stream, and the first `read` caches a bound
+  method on the error, so setting `.fp` alone is not enough: the later `json.load(error)` in
+  `test_distributed_http_refusal.py` saw an empty body and died in the JSON decoder. **The server
+  was never wrong** — a raw socket shows the 183-byte `invalid_request_error` body, header and all.
+  The helper now replaces the stream and drops the cached methods.
+- `test_a_repeated_request_is_refused_from_the_preparation_cache_too` asserted cache counters on a
+  recipe built with the file's fallback Python tokenizer. `media_preprocess::cache_key` returns no
+  key for a Python tokenizer, so there is no cache to count and the counters are zero. It now builds
+  a real `tokenizers` BPE, which is the same trick `test_recipe_media_cache.py` uses.
+- `test_one_image_of_any_shape_is_never_refused[1-65536]` expected a 1 x 65536 image to reach the row
+  check. It cannot: `pad` rounds its content to zero pixels across and media preparation has refused
+  that since before story 17. Its 511 rows are under the limit, so the refusal is the
+  preprocessor's, not the row check's, and it is now pinned as its own case.
+
+Two more were environment, not code: the shared-arena test composed the reserve with `max` where
+`workspace_reserve` composes it with `+` (the vision term is 245 MiB against a 3 GiB floor, so `max`
+dropped it and the check could not fire), and the purge script's happy-path test refuses to run on a
+host that is serving, which is the guard working. It skips with a probe now.
+
+Linux checks, all on typhon: `cargo clippy --locked --workspace --all-targets -- -D warnings` clean;
+`cargo test --locked --workspace` passes except one pre-existing `resin-py` test; the CI pytest list
+is 1419 passed with the four failures above; the story suites are 63 passed, 1 skipped. The
+`resin-py` failure is `output::tests::token_views_keep_numpy_storage_borrowed_until_completion_finishes`,
+which never calls `Python::initialize()` while every other test in the crate that touches Python
+does (six call sites across `lib.rs`, `cache.rs`, `gaudi_exec.rs` and `numa.rs`), so it panics with
+"the Python interpreter is not initialized". Two of those files are `cfg`-gated to Linux or to the
+`gaudi` feature, which is how this survived: on a mac the crate does not build at all. It is upstream Resin (`e5e5754`), untouched since. CI does not
+catch it: the `clippy` job's `Tests` step passed at `v0.3.0` (`PYO3_PYTHON=/usr/bin/python3`), where
+the interpreter comes from a different build.
+Not fixed here: pyo3's `auto-initialize` feature is the clean fix and it must not reach the shipped
+extension, so the choice needs an owner.
+
+### Story 19: two image requests in one step answer one image
+
+Two one-image requests posted at the same instant both answer **one** of the two images, and both
+return HTTP 200. The control is timing, not payload: sent together, 0/8 trials fully right; 0.1 s
+apart, 8/8. `serve.log` shows why — sent together the two prefills report one identical duration
+and their decode step names both IDs.
+
+Nothing in stories 17 or 18 caused it: `crates/resin-gaudi/`, the step fill, the media table and the
+merge glue, is byte-identical between `588ac09` and `0e863b8`, and `VisionTower.run`, `meta` and
+`set_media` differ only in comments. Ruled out by measurement: the region's rows (100 x 100 and 300
+x 300 upscale to the same 39 x 39 grid and the same 169 rows, and one fails 8/8 while the other
+fails 1/8 — the size pattern is a red herring that fooled this investigation twice), the align cache
+(digests differ; labels the server had never seen fail the same way, with 2 tower launches), the
+prefix cache (`cached_tokens` 0), identical prompt text, and same-size batching. Unbisected on
+purpose: a `588ac09` boot (~25 min) would prove it predates the stories.
+
+The leading suspicion, in
+[reports/step-batch-image-cross-talk.md](reports/step-batch-image-cross-talk.md): the step's media
+table is one flat list of `(start column, H, W, aligner base)` with no row index, the merge scans it
+by step column and takes the first group whose span holds the column, and `media_table`'s own
+comment asserts "spans cannot overlap" — true inside one request, unproven across the rows of a
+batch. The first thing to read is `crates/resin-gaudi/src/ds41/mod.rs::media_table`, and a
+hardware-free test of two rows with one image each can show the answer without a card.
+
+The same runs show the batch sum reaching a client for the first time: two requests of 620 rows
+each, every one of them legal alone, are refused together with "send fewer images per request" —
+advice a client that sent one image cannot act on, while `docs/vision-examples.md` promises "one
+image always fits". Story 18's rule, working as designed, and the docs have not caught up. Story 19
+carries both halves.
+
 ## 2026-11-24 — Stories 17 and 18 merged, plus the refusal status they needed (coordinator)
 
 Three workers ran in separate worktrees on `vision-tower` at `588ac09` and I reviewed and merged

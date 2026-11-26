@@ -130,28 +130,53 @@ at their baseline, and the largest request each measured size admits is 3 x 700 
 1280 x 800. The refused counts are documented as a deliberate change in `CHANGELOG.md`, so an app
 developer meets a 400 with numbers instead of a 200 with another image's content.
 
-- [ ] Given a request whose images need more than `MAXLL` aligner rows in one
+- [x] Given a request whose images need more than `MAXLL` aligner rows in one
       step, when I POST it, then the request is refused at admission with HTTP 400
       and an `invalid_request_error` whose message names the rows the request
       needs and the limit that applies. The refusal happens before any card work.
-- [ ] Given that refusal, when it is returned, then the server stays up and its
+      Measured 2026-11-26 on Typhon (8 cards, the shipped 1024-row region): at each
+      measured size the largest count that fits is served and the count just past it
+      is refused with both numbers — 1014/1183 at 100 x 100, 1024/1280 at 672 x 672,
+      867/1156 at 700 x 700, 620/1240 at 1280 x 800.
+      `evidence/aligner-region-1125/results.md`, `evidence/aligner-region-1125/cases.py --status`.
+- [x] Given that refusal, when it is returned, then the server stays up and its
       other in-flight and later requests complete (story 14 and story 15 already
       prove this path for other admission refusals; this request must use it).
-- [ ] Given a request whose images fit the region, when I ask about each image by
+      Measured: a 5 x 672 x 672 refusal sent at the same instant as a valid one-image
+      request — the refusal 400, its neighbour 200 with the right answer, the next
+      request 200, `/health` ok. `cases.py --liveness`.
+- [x] Given a request whose images fit the region, when I ask about each image by
       position, then every image's answer tracks its own content. 6 x 100 x 100
       (1014 rows) and 4 x 672 x 672 (1024 rows, the limit exactly) must still be
       served, and each position must read at its size's baseline in
       `evidence/aligner-region-1122/sweep.txt`. See the amendment above for why
       4 x 700 x 700 and 2 x 1280 x 800 are refused instead of served.
-- [ ] Given one image per request, when I probe at 100, 560, 672, 840 and 1280 x 800,
+      Measured, against each size's own baseline rather than a flat 8/8: 6 x 100 x 100
+      follows its label 8/8 at every position; 4 x 672 x 672 follows it 6/8 at every
+      position, which is 672 x 672's own baseline (the 11-22 sweep gives 6/8 at
+      n = 1, 2, 3 and 4 alike — a blocky glyph misread, since an image that never
+      arrives reads 0/8 whatever its label). `evidence/aligner-region-1125/positions.py`
+      asks each position, which the last-image-only probe did not.
+      **Within one request.** Several *requests* whose images land in one step answer
+      one image between them, which this story's rule cannot see and
+      [story 19](19-two-image-requests-in-one-step-answer-one-image.md) owns.
+- [x] Given one image per request, when I probe at 100, 560, 672, 840 and 1280 x 800,
       then every turn passes. The check must not reject a single image, which is
       capped at `max_image_tokens = 1024` by geometry and always fits this region.
-- [ ] Given a hardware-free test, when the row sum crosses the limit, then the
+      Measured: 4/4 served at each of the five sizes. A single image is served alone;
+      two single images batched into one step are story 19.
+- [x] Given a hardware-free test, when the row sum crosses the limit, then the
       refusal is raised and its message carries both numbers; and when the sum
       equals the limit exactly (4 x 672 x 672 = 1024 rows), then the request is
       still accepted. The row count must come from the image grids, so the test
       needs no card, no checkpoint and no decode.
-- [ ] Given the refusal message, when it is read by an app developer, then it
+      `tests/test_aligner_region_admission.py` and `cargo test -p resin-recipe`, both
+      run on Linux (`resin-py` does not build on a mac). Three Linux-only failures
+      found in this window are fixed: the test needed a native tokenizer to have a
+      preparation cache at all, and one parametrised case asserted an image shape that
+      media preparation has always refused before the row check, now pinned as its own
+      case.
+- [x] Given the refusal message, when it is read by an app developer, then it
       gives the numbers needed to fix the request in one pass: the rows the
       request needs, the limit, and that the limit is per step rather than per
       request (it comes from `max_image_tokens`). A message that reports only
