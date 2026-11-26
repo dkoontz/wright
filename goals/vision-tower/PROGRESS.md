@@ -3,6 +3,46 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-26 — Story 19 fixed without a card (coordinator)
+
+**The media table has a row now**, and the two-requests-one-step wrong answer is closed in code.
+The card criteria are the only thing left; they wait for a Typhon window.
+
+- `ds41::Model.media` grew a fifth word per image: the plan row that carries it. `prefill_row`
+  already knew `r`; `Ds41Executor::fill_row` binds the media list for the row it is about to fill
+  while that fill runs, and `media_table` lists an image only where its row is that fill's row.
+- `ds41::media_row(own, r)` is the reduction that makes one row's fill comparable to the others:
+  `0` for the row's own images and `MEDIA_ROW_NONE` (`usize::MAX`) for the rest. A prefill chunk
+  says which row it is by its one row's step column, which `prefill_row` pushes as `0`; a decode
+  fill hands its rows' real columns, so the same test covers both.
+- `VisionTower.meta` numbers the row from `enumerate(media)`: `plan.media` is one item per row, so
+  the row is the index of the item an image came from. `run`, `snapshot` and `vmeta_groups` take
+  the extra word, and the step frame grew from 32 to 40 bytes per media entry so a follower merges
+  from the driver's row-scoped listing.
+- No kernel change and no region change. `meta`'s stacking and `run`'s per-image base are untouched,
+  so stories 04 and 07 travel the same path they did.
+
+Tests, all without a card: `a_row_of_a_multi_row_prefill_lists_its_own_image_only` inverts the old
+probe (filling row 1 now lists row 1's image alone, and row 0's fill lists row 0's),
+`the_row_word_reduces_a_step_to_the_row_being_filled` pins the mapping,
+`a_row_whose_column_is_not_zero_still_lists_its_own_images` pins the decode path where a row's
+column is its real step column, and `a_vision_step_frame_carries_each_images_plan_row` pins the
+frame. On the Python side `test_a_rows_fill_lists_only_that_rows_image`,
+`test_a_meta_row_carries_the_plan_row_its_image_came_from` and
+`test_the_media_row_of_no_row_is_the_same_on_both_sides` run `vision.vmeta_groups` from its own
+source and check the two constants agree.
+
+`cargo test -p resin-gaudi` 50 passed; `cargo clippy --workspace --all-targets -D warnings` clean for
+the Linux target CI uses; ruff and ty clean; the vision test files are 14 and 38 passed. `resin-py`
+still does not build on a mac, so the Linux-target cross-check is what covers the executor: it
+compiles clean, and `clippy --target x86_64-unknown-linux-gnu --features resin-py/gaudi` reports
+only the three `gaudi`-feature lints that were there before this change.
+
+**Still open**: story 19's four card criteria (the label-swap burst at 2/2, eight at once at 8/8,
+the mixed-size cases, and stories 04 and 07 re-run), and the "what a client may send" decision, which
+this change deliberately does not touch — a step's rows still stack in one 1024-row region, so two
+620-row requests in flight are still refused together.
+
 ### The whole suite on Linux: three failures, all older than this window
 
 The CI pytest list on typhon, one process, no cards: **1762 passed, 31 skipped, 3 failed**. None is

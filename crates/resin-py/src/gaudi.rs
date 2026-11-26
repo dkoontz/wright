@@ -14,6 +14,8 @@ use resin_gaudi::{
     tables,
 };
 
+use crate::gaudi_exec::Media;
+
 fn slice<'a, T: numpy::Element>(
     name: &str,
     array: &'a PyReadonlyArray1<'_, T>,
@@ -200,8 +202,10 @@ impl Ds41Fill {
     }
 
     /// The media of the plan about to be filled: each image's prompt position, aligned height and
-    /// width, and first aligner row (empty: a text plan).
-    fn set_media(&mut self, images: Vec<(i64, i64, i64, i64)>) {
+    /// width, first aligner row, and the plan row that carries it (empty: a text plan). The step
+    /// fills take the image span from here, and the row decides which row's fill may list the image
+    /// (story 19).
+    fn set_media(&mut self, images: Vec<Media>) {
         self.model.media = images;
     }
 

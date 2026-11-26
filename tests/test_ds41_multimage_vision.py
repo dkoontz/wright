@@ -96,6 +96,7 @@ def _int_value(node: ast.expr, names: dict[str, int]) -> int | None:
             (ast.Mult, lambda a, b: a * b),
             (ast.Add, lambda a, b: a + b),
             (ast.Sub, lambda a, b: a - b),
+            (ast.Pow, lambda a, b: a**b),
         ):
             if isinstance(node.op, test):
                 return make(left, right)
@@ -111,7 +112,9 @@ def _rust_const(name: str) -> int:
         m.group(1): int(m.group(2))
         for m in re.finditer(r"pub const (\w+): usize = (\d+);", RUST)
     }
-    value = eval(found.group(1), {"__builtins__": {}}, names)  # noqa: S307
+    # `usize::MAX` is how a constant says "no value" (story 19's `MEDIA_ROW_NONE`)
+    expression = found.group(1).replace("usize::MAX", str(2**64 - 1))
+    value = eval(expression, {"__builtins__": {}}, names)  # noqa: S307
     assert isinstance(value, int)
     return value
 
@@ -151,7 +154,7 @@ def _py_const(name: str) -> int:
 
 MAXLL = _module_constants(VISION, ("MAXLL",)).get("MAXLL", -1)
 VMETA_IMAGES, VMETA_WORDS = _py_const("VMETA_IMAGES"), _py_const("VMETA_WORDS")
-
+MEDIA_ROW_NONE = _py_const("MEDIA_ROW_NONE")
 
 def _vmeta_groups():
     """``vision.vmeta_groups``, run from its own source: the function needs no imports."""
@@ -260,10 +263,25 @@ def test_media_rows_stack_the_images_of_a_request() -> None:
     cannot land on an earlier image's (the story 04 bug: every image at row 0)."""
     body = _source(VISION, "VisionTower", "meta")
     assert "base += h * w" in body, "meta no longer stacks the images"
-    assert body.count("out.append((image.start, h, w, base))") == 1
+    assert body.count("out.append((image.start, h, w, base, row))") == 1
+    assert "for row, item in enumerate(media)" in body, (
+        "meta no longer names the plan row an image came from (story 19)"
+    )
     run = _source(VISION, "VisionTower", "run")
     assert "meta_images" in run or "media_images" in run, (
         "run no longer walks the plan's images in meta's order"
+    )
+
+
+def test_a_meta_row_carries_the_plan_row_its_image_came_from() -> None:
+    """Story 19: ``meta`` rows end with the plan row an image came from, which is the item of
+    ``plan.media`` that held it. Two requests of one step start at the same prompt position, so this
+    is the only thing that says which row's fill may list an image."""
+    body = _source(VISION, "VisionTower", "meta")
+    assert "enumerate(media)" in body, "meta dropped the plan row"
+    # the last word of a row is the plan row, in the same order as the region rows
+    assert re.search(r"out\.append\(\(image\.start, h, w, base, row\)\)", body), (
+        "a meta row no longer ends with its plan row"
     )
 
 
@@ -272,22 +290,60 @@ def test_a_step_lists_every_image_whose_span_reaches_it() -> None:
     a step column, then the (0, -1, 0, 0) marker the merge's scan stops at. The whole span decides a
     hit, so a chunk that starts mid-span takes a negative start and still merges."""
     groups = _vmeta_groups()
-    # a 2 x 3 grid at positions 2..10 (region row 0) and a 4 x 5 grid at 10..30 (region row 6)
-    meta = [(2, 2, 3, 0), (10, 4, 5, 6)]
+    # a 2 x 3 grid at positions 2..10 (region row 0) and a 4 x 5 grid at 10..30 (region row 6), both
+    # of the one plan row a fill of this step is handed (a lone fill is the step's row 0)
+    meta = [(2, 2, 3, 0, 0), (10, 4, 5, 6, 0)]
     assert groups(meta, [(0, 8, 4)]) == [(-6, 2, 3, 0), (2, 4, 5, 6), (0, -1, 0, 0)]
     assert groups(meta, [(0, 0, 4)]) == [(2, 2, 3, 0), (0, -1, 0, 0)]
     assert groups(meta, [(0, 100, 1)]) == [(0, -1, 0, 0)]
     assert groups([], [(0, 0, 1)]) == [(0, -1, 0, 0)]
-    # a step of two rows: each row's image takes a span start in its own row's columns
-    rows = [(0, 3, 2), (2, 5, 2)]  # row 0 covers positions 3..5, row 1 covers 5..7
-    assert groups([(4, 1, 1, 0), (6, 1, 1, 2)], rows) == [
-        (1, 1, 1, 0),
-        (3, 1, 1, 2),
-        (0, -1, 0, 0),
-    ]
     # more images than the table holds: the list is capped, as the Rust fill caps it
-    many = [(0, 1, 1, i) for i in range(VMETA_IMAGES + 3)]
+    many = [(0, 1, 1, i, 0) for i in range(VMETA_IMAGES + 3)]
     assert len(groups(many, [(0, 0, 1)])) == VMETA_IMAGES + 1
+
+
+def test_a_rows_fill_lists_only_that_rows_image() -> None:
+    """Story 19: a prefill step fills its rows one at a time, and two requests of the same prompt
+    length start at the same position, so their columns overlap. The plan row is what keeps them
+    apart: a fill of row 0 lists row 0's image and a fill of row 1 lists row 1's. Before this, both
+    fills listed both images, and the merge took the first span holding a column (vit_merge.c), so
+    every row of the step merged the first row's image
+    (reports/step-batch-image-cross-talk.md)."""
+    groups = _vmeta_groups()
+    # row 0's image at prompt position 1, row 1's at position 5, both 2 x 3, both rows starting at
+    # position 0 — which is what two requests of the same prompt length do. `prefill_row` pushes
+    # each chunk's step column as 0, so the row a fill is handed is `media_row(own, r)`.
+    meta = [(1, 2, 3, 0, 0), (5, 2, 3, 6, 1)]
+    fill = [(0, 0, 8)]  # the chunk a prefill row's fill is given: column 0, from position 0
+
+    def bound(r: int) -> list[tuple[int, int, int, int, int]]:
+        return [
+            (s, h, w, b, 0 if own == r else MEDIA_ROW_NONE) for s, h, w, b, own in meta
+        ]
+
+    assert groups(bound(0), fill) == [(1, 2, 3, 0), (0, -1, 0, 0)]
+    assert groups(bound(1), fill) == [(5, 2, 3, 6), (0, -1, 0, 0)], (
+        "filling row 1 lists row 1's image alone: row 0's span holds this row's columns too, and a "
+        "span listed at a column owns it (vit_merge.c)"
+    )
+
+
+def test_the_media_row_of_no_row_is_the_same_on_both_sides() -> None:
+    """Story 19: the Rust fill and this Python model of it must agree on the row an image the fill
+    may not list carries. Both are all-ones, and both compare unequal to any step column (0 for a
+    chunk), which is what makes the listing row-scoped."""
+    assert _rust_const("MEDIA_ROW_NONE") == MEDIA_ROW_NONE == 2**64 - 1
+    assert MEDIA_ROW_NONE != 0, "the row of no row must not read as row 0"
+    # the row an image is listed at is the step column of the row being filled, never this value
+    table = _rust_fn(RUST, "media_table")
+    assert "if own as u64 != column as u64" in table, (
+        "the fill's media table stopped comparing an image's row with the row being filled"
+    )
+    groups = _vmeta_groups()
+    assert "if own != column:" in _source(VISION, "vmeta_groups")
+    assert groups([(1, 1, 1, 0, MEDIA_ROW_NONE)], [(0, 0, 8)]) == [(0, -1, 0, 0)], (
+        "an image of another row is listed on this row's fill"
+    )
 
 
 def test_the_merge_scans_the_table_and_stops_at_the_marker() -> None:

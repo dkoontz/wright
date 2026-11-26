@@ -53,21 +53,31 @@ GEMM_NT = struct.pack("??", False, True)  # y(M, N) = x(K, N) . w(K, M)^T
 # `VMETA_MAX` and `VMETA_WORDS` in crates/resin-gaudi/src/ds41/mod.rs, which the step fill writes.
 VMETA_IMAGES = 32
 VMETA_WORDS = 4 * (VMETA_IMAGES + 1)
+MEDIA_ROW_NONE = 2**64 - 1
+"""The media row of an image a fill may not list: every row of a step but the one it is filling.
+Mirrors `MEDIA_ROW_NONE` in crates/resin-gaudi/src/ds41/mod.rs (story 19)."""
 
 
 def vmeta_groups(meta, rows) -> list[tuple[int, int, int, int]]:
     """The media table of one step, as the Rust fill writes it (``ds41::fill``): the groups of the
     images whose span reaches the step, each with its span start as a step column, then the (0, -1,
     0, 0) marker group the merge stops at. ``meta``: ``VisionTower.meta`` rows (prompt position,
-    aligned height and width, region row); ``rows``: (first column, first position, real token count)
-    per step row. The whole span decides a hit, so a span that crosses a chunk boundary merges from
-    the chunk it started in too. A step's live images are capped at the table's room, as the fill
-    caps them: an error there would end the server (vit_copy.c's note; story 14), so the cap belongs
-    at admission."""
+    aligned height and width, region row, plan row); ``rows``: (first column, first position, real
+    token count) per step row. The whole span decides a hit, so a span that crosses a chunk boundary
+    merges from the chunk it started in too. A step's live images are capped at the table's room, as
+    the fill caps them: an error there would end the server (vit_copy.c's note; story 14), so the cap
+    belongs at admission.
+
+    The plan row decides which rows may list an image at all (story 19): a prefill step runs its
+    rows one at a time and gives each fill one row's columns, and two requests of the same prompt
+    length start at the same position, so without the row every fill lists every image of the step
+    and the merge takes the first one whose span holds a column."""
     live = []
-    for start, h, w, base in meta:
+    for start, h, w, base, own in meta:
         span = h * (w + 1) + 2
         for column, pos0, real in rows:
+            if own != column:
+                continue
             if start < pos0 + real and start + span > pos0:
                 live.append((column + start - pos0, h, w, base))
                 break
@@ -349,11 +359,14 @@ class VisionTower:
             self.programs[key] = prog
         return prog
 
-    def run(self, media) -> list[tuple[int, int, int, int]]:
+    def run(self, media) -> list[tuple[int, int, int, int, int]]:
         """Put every image of a plan's media into its own region rows, and return the fill's media
         rows (story 04: one request's images stay distinct; the launches are serial, so the shared
         patch and rope scratch needs no per-image copy). A repeat of an earlier image reuses its
         staged rows and skips the tower (story 07); ``cache_counts`` shows the hits.
+
+        Each row also names the plan row that carries the image (``meta``'s last word), which is
+        what keeps two requests of one step apart (story 19).
 
         Story 18: this is the only Python that writes the aligner region, and
         ``DeepSeekV41GaudiRunner._forward_vision`` is this file's only caller, so the step that
@@ -362,7 +375,7 @@ class VisionTower:
         past ``MAXLL`` is refused, never clamped."""
         meta = self.meta(media)
         images = media_images(media)
-        for image, (_, _, _, base) in zip(images, meta, strict=True):
+        for image, (_, _, _, base, _) in zip(images, meta, strict=True):
             self.forward(image, base)
         return meta
 
@@ -446,25 +459,31 @@ class VisionTower:
 
     def snapshot(self, meta) -> np.ndarray | None:
         """The aligner rows the images of ``meta`` fill, raw bytes (for the step frame)."""
-        rows = min(max((base + h * w for _, h, w, base in meta), default=0), MAXLL)
+        rows = min(max((base + h * w for _, h, w, base, _ in meta), default=0), MAXLL)
         return (
             self.model.device.d2h(self.align, (LLM * rows * 4,), np.uint8)
             if rows
             else None
         )  # fmt: skip
 
-    def meta(self, media) -> list[tuple[int, int, int, int]]:
-        """The fill's media rows: each image's prompt position, aligned height and width, and first
-        aligner row, in prompt order (``media``: a plan's ``media`` list). The rows stack, so they
-        match what ``run`` writes; a request whose images need more than ``MAXLL`` rows in total
-        overflows the region, and those spans keep their raw embedding (vit_copy.c, vit_merge.c
-        clamp to the region)."""
+    def meta(self, media) -> list[tuple[int, int, int, int, int]]:
+        """The fill's media rows: each image's prompt position, aligned height and width, first
+        aligner row and the plan row that carries it, in prompt order (``media``: a plan's ``media``
+        list). The region rows stack, so they match what ``run`` writes; a request whose images need
+        more than ``MAXLL`` rows in total overflows the region, and those spans keep their raw
+        embedding (vit_copy.c, vit_merge.c clamp to the region).
+
+        The plan row is the step's row number, and a plan's ``media`` is one item per row
+        (``BatchPlan.media``, gaudi_ds41.rs), so it is the index of the item an image came from. The
+        step fill compares it with the step column of the row it is filling: ``prefill_row`` pushes
+        that column as 0, so each fill reduces the row to whether it matches (``media_row``, story
+        19), and an image of another row of the step is never listed."""
         base, out = 0, []
-        for item in media:
+        for row, item in enumerate(media):
             if item is None:
                 continue
             for image in item.images:
                 h, w = align_grid(image.n_vit_h), align_grid(image.n_vit_w)
-                out.append((image.start, h, w, base))
+                out.append((image.start, h, w, base, row))
                 base += h * w
         return out

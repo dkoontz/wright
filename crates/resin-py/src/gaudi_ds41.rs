@@ -29,8 +29,8 @@ use resin_gaudi::{ds41, speculative, step};
 use crate::cache::CacheLayout;
 use crate::gaudi::{Ds41Context, Ds41Fill, GaudiGlue, GaudiProgram, item};
 use crate::gaudi_exec::{
-    Images, Pinned, ScoreRequest, Scored, Timings, check_paged_plan, post_accept, prompt_columns,
-    score_columns, score_position, score_requests, since,
+    Images, Media, Pinned, ScoreRequest, Scored, Timings, check_paged_plan, post_accept,
+    prompt_columns, score_columns, score_position, score_requests, since,
 };
 use crate::gaudi_gate::CardGate;
 use crate::gaudi_ranks::{
@@ -506,6 +506,38 @@ impl Ds41Executor {
         floor: Option<i64>,
     ) -> PyResult<ds41::Counts> {
         self.fill_with(py, k, shape, rows, positions, tokens, true, floor)
+    }
+
+    /// The fill of one plan row's chunk, whose media listing is that row's alone (story 19).
+    ///
+    /// The media table gives each image the plan row that carries it (`Model.media`'s fifth word),
+    /// and during this fill the images of the other rows take `MEDIA_ROW_NONE` so that no fill of
+    /// this chunk can list them: two requests of one step start at the same position, so their
+    /// columns overlap and the span test alone cannot tell the rows apart (`ds41::media_table`).
+    /// `ds41::media_row` is that mapping, and the matching test of the step column is how a prefill
+    /// chunk says which row it is: `prefill_row` pushes `column: 0`.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_row(
+        &mut self,
+        py: Python<'_>,
+        k: usize,
+        shape: (usize, bool),
+        rows: &StepRows,
+        positions: &[i64],
+        tokens: Option<&[i64]>,
+        floor: Option<i64>,
+        r: usize,
+    ) -> PyResult<ds41::Counts> {
+        let bound: Vec<Media> = self
+            .model
+            .media
+            .iter()
+            .map(|&(start, h, w, base, own)| (start, h, w, base, ds41::media_row(own, r)))
+            .collect();
+        let unbound = std::mem::replace(&mut self.model.media, bound);
+        let filled = self.fill_with(py, k, shape, rows, positions, tokens, true, floor);
+        self.model.media = unbound;
+        filled
     }
 
     /// `fill` (`with_tokens`) or the positions' tables only (`prepare`).
@@ -1248,8 +1280,9 @@ impl Ds41Executor {
             if replay {
                 let kept = (n as i64).min((p + n as i64 - p.max(floor)).max(0)) as usize;
                 let logits = (last && kept > 0).then(|| kept - 1);
-                let t =
-                    self.replay_chunk(py, chunk, &positions, &rows, &before, kept, floor, logits)?;
+                let t = self.replay_chunk(
+                    py, chunk, &positions, &rows, &before, kept, floor, logits, r,
+                )?;
                 self.seen(py, sequence, p, chunk)?;
                 if last {
                     sampled = Some(match t {
@@ -1269,7 +1302,8 @@ impl Ds41Executor {
             } else {
                 let t = self.bucket(n, true)?;
                 let k = self.take_image(py)?;
-                let counts = self.fill(py, k, (t, true), &rows, &positions, Some(chunk), None)?;
+                let counts =
+                    self.fill_row(py, k, (t, true), &rows, &positions, Some(chunk), None, r)?;
                 self.set_counts(&counts);
                 // the chunk's scored positions (`_Scorer.columns`): their columns need every column's logits
                 let which: Vec<usize> = request.map_or(Vec::new(), |req| {
@@ -1308,7 +1342,8 @@ impl Ds41Executor {
     /// `launch_replay`: every column through the layers before the cut and the cut owner's store; then the last
     /// `kept` columns, compacted, through the cut layer and every later one, the injection and the head
     /// (`logits` relative to the kept columns) at their own bucket, no window reaching before `floor`. Returns
-    /// the kept columns' bucket (None: nothing kept).
+    /// the kept columns' bucket (None: nothing kept). `r` is the plan row being filled: both fills list that
+    /// row's images alone (story 19).
     #[allow(clippy::too_many_arguments)]
     fn replay_chunk(
         &mut self,
@@ -1320,6 +1355,7 @@ impl Ds41Executor {
         kept: usize,
         floor: i64,
         logits: Option<usize>,
+        r: usize,
     ) -> PyResult<Option<usize>> {
         let cut = self
             .cut
@@ -1327,7 +1363,7 @@ impl Ds41Executor {
         let n = positions.len();
         let t = self.bucket(n, true)?;
         let k = self.take_image(py)?;
-        let counts = self.fill(py, k, (t, true), rows, positions, Some(tokens), None)?;
+        let counts = self.fill_row(py, k, (t, true), rows, positions, Some(tokens), None, r)?;
         self.set_counts(&counts);
         self.registers[R_COLUMN] = 0;
         let mut sections = self.sections(0, cut, None);
@@ -1359,7 +1395,7 @@ impl Ds41Executor {
         );
         let tk = self.bucket(kept, true)?;
         let k2 = self.take_image(py)?;
-        let counts = self.fill(
+        let counts = self.fill_row(
             py,
             k2,
             (tk, true),
@@ -1367,6 +1403,7 @@ impl Ds41Executor {
             &positions[skip..],
             Some(&tokens[skip..]),
             Some(floor),
+            r,
         )?;
         self.set_counts(&counts);
         self.registers[R_SKIP] = skip as u64;
@@ -1679,13 +1716,14 @@ impl Ds41Executor {
     }
 
     /// The media of the plan about to run: each image's prompt position, aligned height and width,
-    /// and first aligner row (empty: a text plan). The step fills take the image span from here.
+    /// first aligner row, and the plan row that carries it (empty: a text plan). The step fills take
+    /// the image span from here, and the row keeps two requests of one step's images apart (story 19).
     /// With ranks, `align` is the tower's aligner rows the driver just computed, which the call's
     /// step frame carries to the followers.
     #[pyo3(signature = (media, align=None))]
     fn set_media(
         &mut self,
-        media: Vec<(i64, i64, i64, i64)>,
+        media: Vec<Media>,
         align: Option<PyReadonlyArray1<'_, u8>>,
     ) -> PyResult<()> {
         self.model.media = media;
@@ -2343,7 +2381,7 @@ impl Replay for Ds41Executor {
         }
     }
 
-    fn apply_vision(&mut self, media: &[(i64, i64, i64, i64)], align: &[u8]) -> PyResult<()> {
+    fn apply_vision(&mut self, media: &[Media], align: &[u8]) -> PyResult<()> {
         self.model.media = media.to_vec();
         match &mut self.vision {
             Some(side) => {

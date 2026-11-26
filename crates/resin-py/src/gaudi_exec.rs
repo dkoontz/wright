@@ -14,6 +14,14 @@ use resin_core::resources::kv::{KvGroupFamily, KvLayout};
 
 use crate::{BatchPhase, BatchPlan};
 
+/// One image of a step's vision media, as the runners hand it to the step fill and the followers
+/// replay it: its prompt position, aligned height and width, first aligner row in the vision region,
+/// and the plan row that carries it (story 19: a prefill step fills its rows one at a time, so only
+/// that row's fill may list the image).
+pub(crate) type Media = (i64, i64, i64, i64, usize);
+/// A vision step's media and the driver's aligner rows, which a follower's step replays.
+pub(crate) type Vision = Option<(Vec<Media>, Vec<u8>)>;
+
 /// A runner error after the step's device work began: the Engine must not reuse the step's pages.
 pub(crate) fn post_accept(py: Python<'_>, message: String) -> PyErr {
     let error = PyRuntimeError::new_err(message);
@@ -498,7 +506,7 @@ pub(crate) fn encode_step(
     fixed: Option<usize>,
     plan: Option<&BatchPlan>,
     ids: &[u64],
-    vision: Option<(Vec<(i64, i64, i64, i64)>, Vec<u8>)>,
+    vision: Vision,
 ) -> PyResult<Vec<u8>> {
     let fixed = match fixed {
         None => 0,
@@ -517,7 +525,7 @@ pub(crate) fn encode_step(
     let mut out = Vec::with_capacity(STEP_HEAD + wire.len() + rows * SAMPLE_BYTES + 8 * ids.len());
     let vision_len = vision
         .as_ref()
-        .map_or(0, |(media, align)| 16 + 32 * media.len() + align.len());
+        .map_or(0, |(media, align)| 16 + 40 * media.len() + align.len());
     out.extend_from_slice(&[op, u8::from(continues), u8::from(speculating), fixed]);
     for value in [
         rows as u32,
@@ -552,10 +560,12 @@ pub(crate) fn encode_step(
     if let Some((media, align)) = vision {
         out.extend_from_slice(&(media.len() as u32).to_le_bytes());
         out.extend_from_slice(&(align.len() as u32).to_le_bytes());
-        for (start, h, w, base) in media {
+        for (start, h, w, base, row) in media {
             for value in [start, h, w, base] {
                 out.extend_from_slice(&value.to_le_bytes());
             }
+            out.extend_from_slice(&(row as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
         }
         out.extend_from_slice(&align);
     }
@@ -572,8 +582,9 @@ pub(crate) struct StepFrame {
     pub(crate) plan: Option<BatchPlan>,
     pub(crate) ids: Vec<u64>,
     /// a vision step the followers must replay: each image's (position, aligned height and width,
-    /// first aligner row), and the driver's aligner rows (the tower runs on the driver alone)
-    pub(crate) vision: Option<(Vec<(i64, i64, i64, i64)>, Vec<u8>)>,
+    /// first aligner row, its plan row), and the driver's aligner rows (the tower runs on the driver
+    /// alone)
+    pub(crate) vision: Vision,
 }
 
 pub(crate) fn decode_step(bytes: &[u8]) -> PyResult<StepFrame> {
@@ -628,21 +639,22 @@ pub(crate) fn decode_step(bytes: &[u8]) -> PyResult<StepFrame> {
         let at = STEP_HEAD + wire + rows * SAMPLE_BYTES + 8 * ids.len();
         let word64 = |at: usize| i64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
         let (n, len) = (word(at), word(at + 4));
-        if vis != 16 + 32 * n + len || n > 4096 {
+        if vis != 16 + 40 * n + len || n > 4096 {
             return Err(bad());
         }
         vision = Some((
             (0..n)
                 .map(|i| {
                     (
-                        word64(at + 16 + 32 * i),
-                        word64(at + 24 + 32 * i),
-                        word64(at + 32 + 32 * i),
-                        word64(at + 40 + 32 * i),
+                        word64(at + 40 * i),
+                        word64(at + 40 * i + 8),
+                        word64(at + 40 * i + 16),
+                        word64(at + 40 * i + 24),
+                        word(at + 40 * i + 32),
                     )
                 })
                 .collect(),
-            bytes[at + 16 + 32 * n..].to_vec(),
+            bytes[at + 40 * n..].to_vec(),
         ));
     }
     Ok(StepFrame {
@@ -825,6 +837,29 @@ mod tests {
             (OP_RELEASE, vec![4, 1 << 40], None)
         );
         assert!(frame.plan.is_none());
+        assert!(decode_step(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn a_vision_step_frame_carries_each_images_plan_row() {
+        // story 19: a follower merges from the driver's media table, so the row an image belongs to
+        // has to cross the frame with the span it is listed at
+        Python::initialize();
+        let media: Vec<Media> = vec![(1, 2, 3, 0, 0), (5, 2, 3, 6, 1)];
+        let align = vec![7u8; 4];
+        let bytes = encode_step(
+            OP_FORWARD,
+            false,
+            false,
+            None,
+            None,
+            &[9],
+            Some((media.clone(), align.clone())),
+        )
+        .unwrap();
+        let frame = decode_step(&bytes).unwrap();
+        assert_eq!(frame.vision, Some((media, align)));
+        // a truncated frame is refused rather than read short
         assert!(decode_step(&bytes[..bytes.len() - 1]).is_err());
     }
 

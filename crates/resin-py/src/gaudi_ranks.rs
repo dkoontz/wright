@@ -22,7 +22,7 @@ use pyo3::prelude::*;
 
 use crate::BatchPlan;
 use crate::gaudi::GaudiGlue;
-use crate::gaudi_exec::{RANK_FAILED, decode_step, encode_step};
+use crate::gaudi_exec::{Media, RANK_FAILED, Vision, decode_step, encode_step};
 use crate::step_channel::frame::Header;
 use crate::step_channel::socket::Peer;
 use crate::step_channel::{Listener, connect, deadline, io_error, wait_frame, who};
@@ -340,7 +340,7 @@ impl Ranked {
         continues: bool,
         speculating: bool,
         ids: &[u64],
-        vision: Option<(Vec<(i64, i64, i64, i64)>, Vec<u8>)>,
+        vision: Vision,
     ) -> PyResult<u64> {
         if !self.driver {
             return Ok(0);
@@ -423,7 +423,7 @@ pub(crate) trait Replay:
     fn set_fixed(&mut self, _fixed: Option<usize>) {}
     /// A vision step's frame: the image spans and the driver's aligner rows, which the follower's
     /// step merges in place of running the tower itself (the tower runs on the driver alone).
-    fn apply_vision(&mut self, _media: &[(i64, i64, i64, i64)], _align: &[u8]) -> PyResult<()> {
+    fn apply_vision(&mut self, _media: &[Media], _align: &[u8]) -> PyResult<()> {
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
             "a vision step for a runner without a vision tower",
         ))

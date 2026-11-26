@@ -71,9 +71,12 @@ pub struct Model {
     /// the image marker token id of a vision checkpoint (0: no vision tower; image columns, whose token is
     /// the marker, take no part in an n-gram and route with the gate's second bias)
     pub marker: i64,
-    /// the media of the plan being filled: each image's prompt position, aligned height and width, and
-    /// first aligner row (the runner sets it per plan; ``resin_models_gaudi.deepseek_v41.vision``)
-    pub media: Vec<(i64, i64, i64, i64)>,
+    /// the media of the plan being filled: each image's prompt position, aligned height and width,
+    /// first aligner row, and the plan row that carries it (the runner sets it per plan;
+    /// ``resin_models_gaudi.deepseek_v41.vision``). The row is what keeps two requests of one step
+    /// apart: a prefill step fills its rows one at a time, so without it a row lists the images of
+    /// every row of the step, and the merge takes the first one whose span holds a column (story 19)
+    pub media: Vec<(i64, i64, i64, i64, usize)>,
 }
 
 /// Byte offsets of one shape's tables in a host copy.
@@ -141,6 +144,17 @@ pub struct Tables {
 pub const VMETA_MAX: usize = 32;
 /// The words of that table: `VMETA_MAX` groups and the end marker.
 pub const VMETA_WORDS: usize = 4 * (VMETA_MAX + 1);
+
+/// The media row of an image that the fill being written may not list: every row of the step but
+/// the one it is filling (story 19).
+pub const MEDIA_ROW_NONE: usize = usize::MAX;
+
+/// The media row to hand an image that the plan's row `own` carries, for the fill of plan row `r`:
+/// the row's own value when they are the same plan row, and `MEDIA_ROW_NONE` otherwise. A prefill
+/// chunk says which plan row it is by its one row's step column, which `prefill_row` pushes as 0.
+pub fn media_row(own: usize, r: usize) -> usize {
+    if own == r { 0 } else { MEDIA_ROW_NONE }
+}
 
 /// One step's rows (sequences), flat: per row its first column, first position and token count, its WINDOW
 /// block rows and ids from logical block `window_first`, its HISTORY block rows from block 0, and its tokens
@@ -835,13 +849,21 @@ pub fn fill_tokens(
 }
 
 /// Write a step's media table (`vit.vmeta`, the merge kernel's input): one (span start as a step
-/// column, aligned height, aligned width, aligner row base) group per image of `model.media` whose
-/// span reaches the step, in prompt order, then the (0, -1, 0, 0) marker group the merge stops at.
+/// column, aligned height, aligned width, aligner row base) group per image of `model.media`
+/// **whose own plan row is a row of `rows`** and whose span reaches it, in prompt order, then the
+/// (0, -1, 0, 0) marker group the merge stops at.
 ///
 /// The whole span decides a hit, not just its first column: a span that crosses a prefill chunk
 /// boundary merges from the chunk it started in too, and the chunk it continues in gets a negative
-/// start (vit_merge.c). Story 04 lists every reaching image, so a step with two image spans merges
+/// start (vit_merge.c). Story 04 lists every reaching image, so a row with two image spans merges
 /// both; story 02 wrote only the first.
+///
+/// The row is the whole point (story 19). `fill` runs one row of a prefill step at a time
+/// (`crates/resin-py/src/gaudi_ds41.rs::prefill_row`), and two requests of the same prompt length
+/// start at the same position, so a listing that only asked "does this span reach these columns"
+/// listed the other request's image on every row, the merge took the first span holding a column,
+/// and every row of the step merged the first row's image. An image belongs to the row the runner
+/// numbered it with (``Model.media``'s fifth word), and only that row's fill may list it.
 fn media_table(
     model: &Model,
     tables: &Tables,
@@ -852,10 +874,19 @@ fn media_table(
         return Ok(());
     }
     let mut live: Vec<[i64; 4]> = Vec::new();
-    for &(start, h, w_, base) in &model.media {
+    for &(start, h, w_, base, own) in &model.media {
         let span = h * (w_ + 1) + 2;
         for k in 0..rows.len() {
             let (column, pos0, real) = (rows.column[k], rows.pos0[k], rows.real[k]);
+            // `own` is the plan row the runner numbered the image with, reduced by `media_row` to
+            // the step column a fill of that one row is handed: `prefill_row` pushes `column: 0`,
+            // so a chunk of any plan row says "row 0" and every other row's images are
+            // `MEDIA_ROW_NONE`. A fill that sees the whole step at once (the decode shape, and
+            // every test here) numbers its images with their own step column instead, which a
+            // multi-row step has 0 too, so the test holds for both.
+            if own as u64 != column as u64 {
+                continue;
+            }
             if start < pos0 + real && start + span > pos0 {
                 live.push([column + start - pos0, h, w_, base]);
                 break;
@@ -1270,6 +1301,17 @@ mod tests {
     }
 
     fn vision_model(media: Vec<(i64, i64, i64, i64)>) -> Model {
+        // a one-row fill of a whole step: every image belongs to the step's one row, which is the
+        // row a lone fill is handed, so the row word is 0 (story 19's `media_row`)
+        vision_model_rows(
+            media
+                .into_iter()
+                .map(|(start, h, w, base)| (start, h, w, base, 0))
+                .collect(),
+        )
+    }
+
+    fn vision_model_rows(media: Vec<(i64, i64, i64, i64, usize)>) -> Model {
         Model {
             heads: 8,
             index_heads: 32,
@@ -1386,6 +1428,39 @@ mod tests {
     }
 
     #[test]
+    fn a_row_whose_column_is_not_zero_still_lists_its_own_images() {
+        // A decode fill sees the whole step at once, so `Rows.column` is the row's real step column
+        // and not the 0 a prefill chunk uses. The row an image belongs to is then that column, and
+        // the test that matches it is the same one: an image of another row's columns is not listed.
+        let tables = step_tables();
+        let model = vision_model_rows(vec![
+            // row 0 at step column 0 with a 2 x 3 image at position 1, row 1 at step column 8 with
+            // one at position 9: a decode fill numbers each image by its row's own step column
+            (1, 2, 3, 0, 0),
+            (9, 2, 3, 6, 8),
+        ]);
+        let (column, pos0, real) = ([0i64, 8], [0i64, 8], [8i64, 8]);
+        let rows = Rows {
+            column: &column,
+            pos0: &pos0,
+            real: &real,
+            window_first: &column,
+            window_indptr: &[0, 1, 2],
+            window: &[1, 1],
+            window_ids: &[1, 1],
+            history_indptr: &[0, 1, 2],
+            history: &[1, 1],
+            before_indptr: &[0, 0, 0],
+            before: &[],
+        };
+        assert_eq!(
+            vmeta_groups(&pack(&model, &tables, &rows), &tables),
+            [[1, 2, 3, 0], [9, 2, 3, 6]],
+            "each row's image is listed at that row's own step column"
+        );
+    }
+
+    #[test]
     fn a_text_step_gets_an_empty_media_table() {
         let tables = step_tables();
         let model = vision_model(vec![]);
@@ -1424,27 +1499,62 @@ mod tests {
     }
 
     #[test]
-    fn a_row_of_a_multi_row_prefill_lists_another_rows_image() {
-        // Story 19, pinned as it is. A step of several prefill rows runs one row at a time
-        // (crates/resin-py/src/gaudi_ds41.rs::prefill_row), so the fill sees one row and the whole
-        // step's media list, and lists every image whose span overlaps that row's columns. Two
-        // requests of the same prompt length start at the same position, so each row's fill lists
-        // both images, the merge takes the first span holding a column, and every row of the step
-        // reads the first row's image (reports/step-batch-image-cross-talk.md). Fixing story 19
-        // inverts this assertion.
+    fn the_row_word_reduces_a_step_to_the_row_being_filled() {
+        // story 19's bridge from a plan row to a fill: `prefill_row` pushes `column: 0` for the row
+        // it fills, and `media_table` lists an image only where the row word is that column
+        assert_eq!(media_row(0, 0), 0);
+        assert_eq!(media_row(1, 1), 0, "a row lists its own images");
+        assert_eq!(
+            media_row(0, 1),
+            MEDIA_ROW_NONE,
+            "a fill of row 1 may not list row 0's image"
+        );
+        assert_eq!(media_row(1, 0), MEDIA_ROW_NONE);
+        assert_eq!(
+            MEDIA_ROW_NONE as i64, -1,
+            "the column test reads a -1 as no match"
+        );
+    }
+
+    #[test]
+    fn a_row_of_a_multi_row_prefill_lists_its_own_image_only() {
+        // Story 19. A step of several prefill rows runs one row at a time
+        // (crates/resin-py/src/gaudi_ds41.rs::prefill_row), and two requests of the same prompt
+        // length start at the same position, so each row's fill sees columns the other row's image
+        // also spans. The row an image belongs to is what keeps them apart: before this, filling row
+        // 1 listed row 0's image at row 1's own step column, the merge took it (vit_merge.c), and
+        // row 1 read row 0's region rows (reports/step-batch-image-cross-talk.md).
         let tables = step_tables();
         // row 0's image at prompt position 1, row 1's at position 5, both 2 x 3, both rows starting
         // at position 0 — which is what two requests of the same prompt length do
-        let model = vision_model(vec![(1, 2, 3, 0), (5, 2, 3, 6)]);
+        let model = vision_model_rows(vec![(1, 2, 3, 0, 0), (5, 2, 3, 6, 1)]);
         let (column, pos0, real) = ([0i64], [0i64], [8i64]);
-        // filling row 1, which is what the step's second `prefill_row` call asks
-        let host = pack(&model, &tables, &one_row(&column, &pos0, &real));
+        // filling row 1, which is what the step's second `prefill_row` call asks: `fill_row` reduces
+        // the row word to 0 only for that row's images
+        let row = |r: usize| {
+            vision_model_rows(
+                model
+                    .media
+                    .iter()
+                    .map(|&(start, h, w, base, own)| (start, h, w, base, media_row(own, r)))
+                    .collect(),
+            )
+        };
+        let host = pack(&row(1), &tables, &one_row(&column, &pos0, &real));
         assert_eq!(
             vmeta_groups(&host, &tables),
-            [[1, 2, 3, 0], [5, 2, 3, 6]],
-            "story 19: row 0's span overlaps this row's columns too, so row 0's image is listed at \
-             row 1's own step column — and a span listed at a column owns it (vit_merge.c), so row \
-             1 merges row 0's region rows over its own columns 1..7"
+            [[5, 2, 3, 6]],
+            "story 19: filling row 1 lists row 1's image alone. Row 0's span holds this row's \
+             columns too, and a span listed at a column owns it (vit_merge.c), so listing it would \
+             merge row 0's region rows over row 1's own columns 1..7"
+        );
+        // the other side of the same step: filling row 0 lists row 0's image alone
+        assert_eq!(
+            vmeta_groups(
+                &pack(&row(0), &tables, &one_row(&column, &pos0, &real)),
+                &tables
+            ),
+            [[1, 2, 3, 0]]
         );
     }
 

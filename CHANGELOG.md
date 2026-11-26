@@ -34,17 +34,19 @@
   refusal for a request whose images need more than 1024 rows — the second 1280 x 800 image of a
   conversation, for two — and a request that fits is unchanged
   (goals/vision-tower/18-vision-memory-is-not-in-the-reserve.md).
-- **Known defect: image requests the server runs together can answer the wrong image.** The aligner
+- **Fixed: image requests the server runs together each answer from their own image.** The aligner
   region is bounded per step, and a step can carry several requests. Two one-image requests posted at
-  the same instant land in one step, and both answers describe one of the two images — with HTTP 200,
-  so nothing reports it. Posted 0.1 s apart, each gets a step of its own and both are correct. Images
-  inside one request, and images across the turns of one conversation, are unaffected. The cause is
-  the step's media table: a prefill step runs its rows one at a time and gives each row's fill the
-  whole step's image list, so a row that starts where another row starts merges that row's image.
-  Until this is fixed, send image requests one at a time where the answer must be right. The same
-  per-step sum also makes two 1280 x 800 screenshots in flight together a 400 ("the step's images
-  need 1240 aligner rows") that neither one alone would be. Measured on 8 cards and diagnosed without
-  a card, in goals/vision-tower/reports/step-batch-image-cross-talk.md
+  the same instant land in one step, and both answers used to describe one of the two images — with
+  HTTP 200, so nothing reported it. The cause was the step's media table: a prefill step runs its
+  rows one at a time and gave each row's fill the whole step's image list, so a row that starts
+  where another row starts merged that row's image. Each image now carries the step row that holds
+  it, and a row's fill lists its own images alone, so concurrent image requests no longer need
+  sending one at a time. Images inside one request, and images across the turns of one conversation,
+  were never affected. The fix is checked without a card; the card measurement of it is open. The
+  same per-step sum still makes two 1280 x 800 screenshots in flight together a 400 ("the step's
+  images need 1240 aligner rows") that neither one alone would be — that is the region's size, not
+  this defect. Measured on 8 cards and diagnosed and fixed without a card, in
+  goals/vision-tower/reports/step-batch-image-cross-talk.md
   (goals/vision-tower/19-two-image-requests-in-one-step-answer-one-image.md).
 - **DeepSeek-V4.1-Flash answers a question about one image.** The Gaudi runner runs the checkpoint's
   vision tower (the 32-block ViT and the 3 x 3 aligner) on the cards, and the embedding graph merges

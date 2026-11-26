@@ -152,14 +152,18 @@ the server runs them in one step**: two 1280 x 800 screenshots (620 rows each) i
 come back 400 with `the step's images need 1240 aligner rows`, although either one sent alone is
 served. Retry, or send them one at a time.
 
-**Known defect: concurrent image requests can answer the wrong image.** Two one-image requests that
-the server puts in one step both describe one of the two images, and both return HTTP 200. Sent
-0.1 s apart, so each gets a step of its own, both are correct. Until
-[story 19](../goals/vision-tower/19-two-image-requests-in-one-step-answer-one-image.md) lands, send
-image requests one at a time if the answer must be right. Images inside one request, and images
-across the turns of one conversation, are unaffected:
+**Concurrent image requests each answer from their own image.** Two one-image requests that the
+server puts in one step used to describe one of the two images, both with HTTP 200; builds before
+the [story 19](../goals/vision-tower/19-two-image-requests-in-one-step-answer-one-image.md) fix do
+that, and sending image requests 0.1 s apart was the workaround. The step's media table now names
+the step row that carries each image, so a row merges only its own image. That fix is in the source
+and green without a card; the card measurement of it is still open, so on a build older than it,
+send image requests one at a time if the answer must be right. Images inside one request, and images
+across the turns of one conversation, were never affected:
 [../goals/vision-tower/reports/step-batch-image-cross-talk.md](../goals/vision-tower/reports/step-batch-image-cross-talk.md)
-records what was measured and what was ruled out.
+records what was measured and what was ruled out, and
+[the acceptance criteria](../goals/vision-tower/19-two-image-requests-in-one-step-answer-one-image.md#acceptance-criteria)
+record which checks have run.
 
 ## Evidence
 

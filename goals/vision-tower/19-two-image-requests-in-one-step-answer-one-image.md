@@ -9,6 +9,11 @@ Found 2026-11-26 on the Typhon vision server (`ds41-vision`, 8 Gaudi 2 cards), w
 
 Requires: #2, #4
 
+**Fixed without a card; the card criteria are open.** The sections below are the diagnosis as it was
+written, so they describe the defect in the present tense. [The fix, as written](#the-fix-as-written)
+names what changed, and the acceptance criteria record what is checked and what still needs a
+Typhon window.
+
 ## The defect
 
 Two one-image requests, posted at the same instant, land in one prefill step. Both answers
@@ -76,9 +81,9 @@ every row of the step merges the first row's image.
   ever claimed to.
 
 A probe on the real code, no card — two rows starting at position 0, one 2 x 3 image each, filling
-**row 1** — writes `[[1, 2, 3, 0], [5, 2, 3, 6]]`: row 0's image, listed at row 1's own step column.
-`ds41/mod.rs::a_row_of_a_multi_row_prefill_lists_another_rows_image` pins it, and inverts when this
-is fixed.
+**row 1** — wrote `[[1, 2, 3, 0], [5, 2, 3, 6]]`: row 0's image, listed at row 1's own step column.
+`ds41/mod.rs::a_row_of_a_multi_row_prefill_lists_its_own_image_only` now inverts that: filling row
+1 writes `[[5, 2, 3, 6]]`.
 
 The aligner region is **not** the problem, and neither is the align cache. `VisionTower.meta` stacks
 the bases across the step's images and `run` writes each image at its own base, so both images' rows
@@ -93,7 +98,7 @@ request is admitted — the same reason a 0.1 s delay fixes it, and the reason 1
 
 ## Acceptance criteria
 
-None are checked. The card ones need a Typhon window.
+**The fix is written and green without a card.** The two card criteria below need a Typhon window.
 
 - [ ] Given two one-image requests whose images each fit the region, when they are posted so that
       they land in one prefill step, then each answer tracks its own image. The check is the label
@@ -105,9 +110,11 @@ None are checked. The card ones need a Typhon window.
       3/8, and the answers must not come in runs.
 - [x] Given a hardware-free test of the step's media table, when a step selects two rows that each
       carry one image, then each row's group points at that row's image: its own step column and
-      its own aligner base. `ds41/mod.rs::a_row_of_a_multi_row_prefill_lists_another_rows_image`
-      pins today's output, which is the bug: filling row 1 lists row 0's image at row 1's own step
-      column. **Half done** — the wrong output is pinned, the correct one is not yet produced.
+      its own aligner base. `ds41/mod.rs::a_row_of_a_multi_row_prefill_lists_its_own_image_only`
+      produces and pins the correct output: filling row 1 lists row 1's image at row 1's own step
+      column and base, and no group of row 0's. `ds41::tests::the_row_word_reduces_a_step_to_the_row_being_filled`
+      pins the mapping, and `a_row_whose_column_is_not_zero_still_lists_its_own_images` pins the
+      decode path, where a row's column is its real step column.
 - [ ] Given a step of two image requests whose images are under the region together, when the step
       runs, then each request's answer comes from its own image even when the images differ in
       size, when they share a shape, and when one shape is 100 x 100 — the three cases this report
@@ -120,15 +127,31 @@ None are checked. The card ones need a Typhon window.
       hit from another row of the same step is the case this report cannot tell apart from a
       packing error.
 
-## How to fix it
+## The fix, as written
 
-The listing needs a row. `prefill_row` knows `r`: pass it down and give `Model.media` a row index per
-image (or a `media_indptr` beside `Rows`), and `media_table` lists that row's images alone. No kernel
-change and no region change — the region already holds each image at its own base. `vmeta_groups`
-mirrors `media_table` and changes with it.
+The listing has a row now. `prefill_row` knows `r`, and the executor hands it down:
+
+- `ds41::Model.media` grew a fifth word: each image's prompt position, aligned height and width,
+  first aligner row, **and the plan row that carries it**.
+- `VisionTower.meta` (`models/gaudi/resin_models_gaudi/deepseek_v41/vision.py`) numbers that row
+  from `enumerate(media)`: a plan's `media` is one item per row, so the row is the index of the item
+  an image came from. `run`, `snapshot` and `vmeta_groups` take the extra word.
+- `ds41::media_row(own, r)` reduces a plan row to what a fill of one row can test: `0` for that
+  row's own images and `MEDIA_ROW_NONE` (`usize::MAX`) for every other row's. A prefill chunk says
+  which row it is by its one row's step column, which `prefill_row` pushes as `0`; a decode fill
+  hands its rows' real columns, so the test is the same one either way.
+- `Ds41Executor::fill_row` binds the media list for the row it is about to fill and restores it
+  after, so `media_table` lists that row's images alone. Both of `prefill_row`'s fills go through
+  it, including the two inside `replay_chunk`.
+- `media_table` lists an image only where the row word is the step column of the row being filled
+  (and the span still reaches it). No kernel change and no region change: the region already holds
+  each image at its own base, and each column of a row now meets one span.
+- The step frame grew from 32 to 40 bytes per media entry, so a follower merges from the driver's
+  row-scoped listing.
 
 Story 04 (several images in one request) and story 07 (the align cache) both travel through `meta`
-and `run`, which are correct as they stand. A fix that changed `meta`'s stacking would break them.
+and `run`, whose stacking is unchanged: `meta` still adds `h * w` per image and `run` still writes
+that image at that base. Only the word after the base is new.
 
 ## Also decide: what a client may send
 
@@ -144,15 +167,20 @@ each of which succeeds alone:
 The refusal is right on its own terms and the server stays up. But it tells a client who sent
 **one** image to "send fewer images per request", which it cannot act on, and
 `docs/vision-examples.md` promises "one image always fits", which a concurrent pair disproves.
-Three ways out; none is free and this story does not choose:
+**Still open.** The fix below does not touch it: a step's rows still stack in one 1024-row region, so
+two 620-row requests in flight together are still refused. Three ways out; none is free and this
+story does not choose. [Story 20](20-one-image-request-per-step.md) writes out the first one:
 
 - **Spend a step on an image request.** Refuse to batch a second image request into a step that
-  already carries one. Costs image throughput under load, and makes the sum refusal unreachable —
-  though it is no longer a candidate fix for this story's wrong answers, which have a cause and a
-  fix below. It would hide the bug rather than end it.
+  already carries one. Costs image throughput under load, and makes the sum refusal unreachable.
+  It would have hidden the wrong answers in the table above rather than ended them, which is why it
+  is no longer a candidate for them now that they have a cause and a fix; it would still answer
+  this refusal, if a worst-case image latency is worth the throughput. **Written out as
+  [story 20](20-one-image-request-per-step.md).**
 - **Say what a step is, in the message and the docs.** Keep the rule and name the cause:
   "another request's images filled this step's aligner region; retry" plus the row counts, which
   turns an unsolvable message into a retry. Then `docs/vision-examples.md` must carry the same.
+  This is the cheapest and the one that matches what the server now does.
 - **Grow the region.** `MAXLL = 2048` doubles what a step holds (story 18's `V(MAXLL)`: +200 MiB
   per rank) and only moves the boundary, because the sum is unbounded in the batch size. It also
   recompiles the vision recipes under a new graph identity (story 18's open question).

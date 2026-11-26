@@ -176,6 +176,19 @@ changes with it. Story 04 (several images in one request) and story 07 (the alig
 travel through `meta` and `run`, which are correct as they stand — a fix that changed `meta`'s
 stacking would break them, and neither is a reason to leave this.
 
+### Written (2026-11-26), as the first option
+
+`ds41::Model.media`'s entries grew a fifth word, the plan row that carries the image, and
+`VisionTower.meta` numbers it from `enumerate(media)` (a plan's `media` is one item per row).
+`Ds41Executor::fill_row` binds that list for the row it is about to fill and `media_table` tests it
+against the row being filled: `ds41::media_row(own, r)` reduces the row to `0` for that row's own
+images and `MEDIA_ROW_NONE` for the rest, and a prefill chunk's one row is column `0`
+(`prefill_row` pushes `column: 0`), while a decode fill hands its rows' real columns and so meets
+the same test. The step frame widened from 32 to 40 bytes per entry for the followers.
+
+Nothing else moved: `vit_merge.c`, the region, `meta`'s stacking and `run`'s per-image base are all
+untouched. The card measurement is still open.
+
 ## The client contract a step's sum needs
 
 Story 18 makes a step's images a sum over its rows, so two requests of 620 rows each are refused
