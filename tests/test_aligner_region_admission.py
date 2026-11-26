@@ -269,10 +269,10 @@ class Tokenizer:
         return next(text for text, value in self.tokens.items() if token == value)
 
 
-def recipe_with_limit(rows: int):
+def recipe_with_limit(rows: int, tokenizer=None):
     """A DeepSeek recipe whose aligner region holds ``rows`` rows, with the checkpoint's own
     image geometry, so an image fills the rows the table names for its size."""
-    return get_native_recipe("deepseek_v41", Tokenizer(), align_rows=rows)
+    return get_native_recipe("deepseek_v41", tokenizer or Tokenizer(), align_rows=rows)
 
 
 def an_image(seed: int = 0, width: int = 64, height: int = 64):
@@ -336,7 +336,7 @@ def test_five_images_of_672_are_refused_and_four_are_served() -> None:
 @needs_native
 @pytest.mark.parametrize(
     "width,height",
-    [(1, 65536), (4000, 8), (8, 4000), (1920, 1080), (1280, 800), (672, 672), (544, 544)],
+    [(4000, 8), (8, 4000), (1920, 1080), (1280, 800), (672, 672), (544, 544)],
 )
 def test_one_image_of_any_shape_is_never_refused(width, height) -> None:
     """One image always fits, at the default limit, whatever its shape: geometry caps its tokens
@@ -346,10 +346,59 @@ def test_one_image_of_any_shape_is_never_refused(width, height) -> None:
 
 
 @needs_native
+def test_an_aspect_ratio_the_padding_cannot_fill_is_refused_before_the_row_check() -> None:
+    """A 1 x 65536 image needs 511 aligner rows, so it is not the row check's case: the padding
+    that fits its content into the patch grid rounds to zero pixels across, which the preprocessor
+    has refused since before story 17 (crates/resin-recipe/src/media/deepseek.rs, `pad`). It is
+    refused all the same, and by the check that comes first — media preparation, in front of
+    admission. That ordering is what this pins, because a request cannot reach the row sum with a
+    grid the tower could not hold."""
+    recipe = get_native_recipe("deepseek_v41", Tokenizer())
+    with pytest.raises(ValueError, match="aspect ratio is too extreme"):
+        render(recipe, an_image(width=1, height=65536))
+
+
+def a_native_tokenizer():
+    """A byte-level tokenizer that serialises, so the recipe encodes in Rust and its image
+    preparation can be keyed by content. `test_recipe.py::_byte_tokenizer` is the same shape."""
+    tokenizers = pytest.importorskip(
+        "tokenizers", reason="the preparation cache needs a native tokenizer"
+    )
+    alphabet = tokenizers.pre_tokenizers.ByteLevel.alphabet()
+    backend = tokenizers.Tokenizer(
+        tokenizers.models.BPE({character: index for index, character in enumerate(sorted(alphabet))}, [])
+    )
+    backend.pre_tokenizer = tokenizers.pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    backend.decoder = tokenizers.decoders.ByteLevel()
+    backend.add_special_tokens(
+        [
+            "<｜begin▁of▁sentence｜>",
+            "<｜end▁of▁sentence｜>",
+            "<｜User｜>",
+            "<｜Assistant｜>",
+            "<｜deepseek_image｜>",
+            "<｜System｜>",
+            "<｜latest_reminder｜>",
+        ]
+    )
+    assert backend.to_str(), "a tokenizer that cannot serialise is not a native one"
+    return backend
+
+
+@needs_native
 def test_a_repeated_request_is_refused_from_the_preparation_cache_too() -> None:
     """The cached preparation carries the same grids, so a conversation that resends its images
-    is refused on every turn, not only on the first turn that did the decode work."""
-    recipe = recipe_with_limit(844)
+    is refused on every turn, not only on the first turn that did the decode work.
+
+    The counters only move for a recipe whose preparation is keyable by content, which needs a
+    native tokenizer: `media_preprocess::cache_key` returns no key for a Python one, because a
+    Python object's bytes are not known to be unchanged. So this renders through a real tokenizer
+    rather than the fallback the rest of the file uses (`Tokenizer`), and the counters say what
+    the test is for: one decode, then two renders served from the cached preparation."""
+    recipe = recipe_with_limit(844, a_native_tokenizer())
+    assert recipe.tokenizer.is_native
     images = [an_image(seed=seed, width=64, height=64) for seed in range(5)]
     for _ in range(3):
         with pytest.raises(ValueError, match="need 845 aligner rows in one step"):
