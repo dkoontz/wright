@@ -198,13 +198,18 @@ time uv run --no-sync python goals/vision-tower/evidence/aligner-region-1125/bur
     http://typhon.lan:8083/v1 --count 4 --size 1280x800 --delay 0
 
 # 4. Text beside an image (staggered so both phases are live), and a text-only prefill
-#    against this build's own baseline.
+#    against this build's own baseline. mixed_load_bench.py attaches to the running
+#    server and needs nothing from the checkout's native build, so it runs on the card
+#    host as it is. Its prefill section is the text-only number: story 10's baseline was
+#    3,660 / 6,797 / 6,900 prompt tok/s at 1.2k / 12.0k / 119k prompt tokens, and a step
+#    of text rows alone must still land within 10% of that.
 time uv run --no-sync python goals/vision-tower/evidence/aligner-region-1125/burst.py \
     http://typhon.lan:8083/v1 --count 2 --size 1280x800 --delay 0.1
-time uv run --no-sync python scripts/bench.py --help   # then the text-only prefill run it names
+time uv run scripts/mixed_load_bench.py http://typhon.lan:8083 \
+    --sections prefill --output artifacts/story20-text-prefill.json
 
 # 5. Decode is untouched: stories 04 and 07 again, and a decode batch of two image
-#    conversations.
+#    conversations. The pytest run needs the card, so it runs on the server host.
 uv run --no-sync python scripts/check_server.py http://typhon.lan:8083/v1 \
     --image docs/images/red42.png --output artifacts/story20-end.json
 uv run --no-sync python -m pytest -q models/gaudi/tests
@@ -213,6 +218,15 @@ uv run --no-sync python -m pytest -q models/gaudi/tests
 Read the server log after runs 1 through 4 too. The message `the step's images need ... past the
 1024 the vision region holds` must not appear for a request whose own images fit, because after this
 story `_check_region` is a backstop only.
+
+Four things to record in the report, not only pass or fail:
+
+1. The wall time of runs 1 through 4. Run 3 is the serialisation cost of this story, and its number
+   belongs in the report whether it looks good or not.
+2. Whether a decode step still names both requests. Two image conversations decoding together
+   appear as one `verify: 2 rows` line, and that is the evidence story 20 left decode alone.
+3. The text-only prefill rate from run 4 beside story 10's baseline.
+4. Whether `_check_region`'s message appears anywhere in the log.
 
 ## What this does not fix
 
