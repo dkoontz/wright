@@ -1307,6 +1307,15 @@ mod tests {
         }
     }
 
+    fn pack(model: &Model, tables: &Tables, rows: &Rows<'_>) -> Vec<u8> {
+        // `media_table` alone, without a whole step shape: this is the part that decides which
+        // images a row's columns merge from
+        let mut host = vec![0u8; tables.nbytes];
+        let mut w = words(&mut host, tables.nbytes).unwrap();
+        media_table(model, tables, &mut w, rows).unwrap();
+        host
+    }
+
     fn run_fill(model: &Model, tables: &Tables, rows: &Rows<'_>, positions: &[i64]) -> Vec<u8> {
         // the media table is written by `fill_tokens`, which `fill` reaches with `with_tokens`
         let mut host = vec![0u8; tables.nbytes];
@@ -1412,6 +1421,31 @@ mod tests {
         let live = vmeta_groups(&host, &tables);
         assert_eq!(live.len(), VMETA_MAX);
         assert_eq!(live[VMETA_MAX - 1], [0, 1, 1, VMETA_MAX as i64 - 1]);
+    }
+
+    #[test]
+    fn a_row_of_a_multi_row_prefill_lists_another_rows_image() {
+        // Story 19, pinned as it is. A step of several prefill rows runs one row at a time
+        // (crates/resin-py/src/gaudi_ds41.rs::prefill_row), so the fill sees one row and the whole
+        // step's media list, and lists every image whose span overlaps that row's columns. Two
+        // requests of the same prompt length start at the same position, so each row's fill lists
+        // both images, the merge takes the first span holding a column, and every row of the step
+        // reads the first row's image (reports/step-batch-image-cross-talk.md). Fixing story 19
+        // inverts this assertion.
+        let tables = step_tables();
+        // row 0's image at prompt position 1, row 1's at position 5, both 2 x 3, both rows starting
+        // at position 0 — which is what two requests of the same prompt length do
+        let model = vision_model(vec![(1, 2, 3, 0), (5, 2, 3, 6)]);
+        let (column, pos0, real) = ([0i64], [0i64], [8i64]);
+        // filling row 1, which is what the step's second `prefill_row` call asks
+        let host = pack(&model, &tables, &one_row(&column, &pos0, &real));
+        assert_eq!(
+            vmeta_groups(&host, &tables),
+            [[1, 2, 3, 0], [5, 2, 3, 6]],
+            "story 19: row 0's span overlaps this row's columns too, so row 0's image is listed at \
+             row 1's own step column — and a span listed at a column owns it (vit_merge.c), so row \
+             1 merges row 0's region rows over its own columns 1..7"
+        );
     }
 
     #[test]

@@ -38,8 +38,9 @@ fails. The two requests here are within both bounds and still misread.
 
 Nothing here came from those two stories: `crates/resin-gaudi/`, the step fill, the media table
 and the merge glue, is unchanged between `588ac09` and `0e863b8`, and `VisionTower.run`, `meta` and
-`set_media` differ only in comments. The read is that this predates them — **unbisected**; a boot
-of `588ac09` plus this probe (~25 minutes) would prove it.
+`set_media` differ only in comments. `media_table`'s row-blind listing and `vit_merge.c`'s
+first-match scan both predate this fork's vision work, so the wrong answer was reachable long before
+either story. **Not bisected**; a boot of `588ac09` plus this probe (~25 minutes) would pin the date.
 
 ## What is ruled out
 
@@ -51,36 +52,44 @@ of `588ac09` plus this probe (~25 minutes) would prove it.
 | The identical prompt text | Making the second request's question longer and different changes nothing |
 | Only a same-size step breaks | 100 x 100 paired with 672 x 672, and with 1280 x 800: the 100 x 100 request is the wrong one, whichever position it holds |
 
-The size pattern is a red herring worth keeping in mind, because it nearly fooled this
-investigation twice. Whatever differs between a 100 x 100 and a 300 x 300 request at the merge is
-not in the image's rows — the grids and the row counts are the same — so it is in timing or in
-padding, and any fix has to explain it.
+The size pattern is a red herring worth keeping in mind, because it nearly fooled this investigation
+twice. The rows and the grids are identical for 100 x 100 and 300 x 300; only the tower's duration
+differs, and the duration decides how often two requests land in one plan — see "The cause".
 
-## The leading suspicion, and what to read first
+## The cause
 
-`vit_merge` picks a column's source by scanning a flat list of groups
-(`kernels/vit_merge.c`: "the first group whose span holds a column owns it", `break` after a
-match). Each group is `(start column, H, W, aligner base)` — a **step** column and a step-wide
-aligner row, with no row index in the group. `media_table` (`crates/resin-gaudi/src/ds41/mod.rs`)
-builds the list by walking every image of every row of the step and taking the first step row
-whose position range overlaps the image's span, writing `rows.column[k] + start - pos0`.
+**A prefill step runs its rows one at a time, and each row's fill is handed the whole step's image
+list.** `media_table` lists every image of that list whose token span overlaps the row it is filling,
+and the merge takes the first group whose span holds a column. Two requests that start at the same
+position overlap each other's columns, so each row lists both images, the first wins everywhere, and
+every row of the step merges the first row's image.
 
-So one flat table serves every row of the step, and the merge's scan has no row index to filter
-on. Two image requests whose prompts put their spans at the same step columns are one table with
-two groups over the same columns, first match wins, and both rows merge the same image — which
-matches the failure, the runs of repeated answers, and the dependence on prompt shape. Two
-100 x 100 requests have prompts of 200 tokens with the span at the same offset, so their spans
-overlap column-for-column; the same pair 2 s apart never shares a table and is correct.
+- `crates/resin-py/src/gaudi_ds41.rs:1132` — a prefill plan loops `for r in 0..plan.sequence_ids.len()`
+  calling `prefill_row`, which builds a **one-row** `Rows` (`rows.push(0, p, n, …)`, `:1236`). The
+  fill cannot see which plan row it is filling.
+- `crates/resin-gaudi/src/ds41/mod.rs::media_table` — walks `model.media`, the whole step's list, and
+  lists each image whose span overlaps the row's positions. Requests of the same prompt length share
+  `pos0`, so each row matches the other's image.
+- `models/gaudi/resin_models_gaudi/kernels/vit_merge.c` — scans the groups in order and `break`s on
+  the first whose span holds the column, because "the spans do not overlap". `media_payload.rs:657`
+  enforces that **within one request's payload**. Nothing separates the rows of a batch, and no code
+  ever claimed to.
 
-The table's own comment says "spans cannot overlap — the payload's checks order and separate them
-(`crates/resin-py/src/media_payload.rs`)", which is true **within one request** and unproven
-across the rows of a batch. What the measurements do not explain is why 300 x 300 and 672 x 672
-pairs usually survive: their spans sit at the same offsets the same way, so something else must
-keep them out of one table — the likeliest being that a 256-row image costs the tower ~190 ms
-against ~30 ms for a 169-row one, so a slow step lets the second request arrive after it. That
-matches the one clean control here: the same pair 0.1 s apart is correct whatever the size. Any
-fix has to explain the size pattern too, because "never batch two image requests" looks like it
-works on the sizes where it happens to be timing out.
+A probe on the real code, no card — two rows starting at position 0, one 2 x 3 image each, filling
+**row 1** — writes `[[1, 2, 3, 0], [5, 2, 3, 6]]`: row 0's image, listed at row 1's own step column.
+`ds41/mod.rs::a_row_of_a_multi_row_prefill_lists_another_rows_image` pins it, and inverts when this
+is fixed.
+
+The aligner region is **not** the problem, and neither is the align cache. `VisionTower.meta` stacks
+the bases across the step's images and `run` writes each image at its own base, so both images' rows
+are sitting in the region correctly. The merge is just never told the second image owns those
+columns.
+
+That accounts for the size pattern, which fooled this investigation twice. No geometry is involved:
+only how often the arrival race puts two requests into one plan. A 256-row image costs the tower
+~190 ms against ~30 ms for a 169-row one, so a big-image step usually finishes before the second
+request is admitted — the same reason a 0.1 s delay fixes it, and the reason 100 x 100 and 300 x 300
+(different sizes, identical rows) fail at different rates. Any fix has to keep explaining that.
 
 ## Acceptance criteria
 
@@ -94,10 +103,11 @@ None are checked. The card ones need a Typhon window.
 - [ ] Given a step that carries N image requests' images, when each of them asks about its own
       image, then all N answer correctly: `burst.py --count 8 --size 100x100` must read 8/8, not
       3/8, and the answers must not come in runs.
-- [ ] Given a hardware-free test of the step's media table, when a step selects two rows that each
+- [x] Given a hardware-free test of the step's media table, when a step selects two rows that each
       carry one image, then each row's group points at that row's image: its own step column and
-      its own aligner base. Today's `media_table` output for that step is what the test must pin,
-      and it is the smallest thing here that can be wrong.
+      its own aligner base. `ds41/mod.rs::a_row_of_a_multi_row_prefill_lists_another_rows_image`
+      pins today's output, which is the bug: filling row 1 lists row 0's image at row 1's own step
+      column. **Half done** — the wrong output is pinned, the correct one is not yet produced.
 - [ ] Given a step of two image requests whose images are under the region together, when the step
       runs, then each request's answer comes from its own image even when the images differ in
       size, when they share a shape, and when one shape is 100 x 100 — the three cases this report
@@ -109,6 +119,16 @@ None are checked. The card ones need a Typhon window.
       stages the image it was keyed for. Story 07 measures a repeat within one conversation; a
       hit from another row of the same step is the case this report cannot tell apart from a
       packing error.
+
+## How to fix it
+
+The listing needs a row. `prefill_row` knows `r`: pass it down and give `Model.media` a row index per
+image (or a `media_indptr` beside `Rows`), and `media_table` lists that row's images alone. No kernel
+change and no region change — the region already holds each image at its own base. `vmeta_groups`
+mirrors `media_table` and changes with it.
+
+Story 04 (several images in one request) and story 07 (the align cache) both travel through `meta`
+and `run`, which are correct as they stand. A fix that changed `meta`'s stacking would break them.
 
 ## Also decide: what a client may send
 
@@ -127,8 +147,9 @@ The refusal is right on its own terms and the server stays up. But it tells a cl
 Three ways out; none is free and this story does not choose:
 
 - **Spend a step on an image request.** Refuse to batch a second image request into a step that
-  already carries one. Costs image throughput under load; makes both this defect and the sum
-  refusal unreachable, and today the failure already serialises them in another sense.
+  already carries one. Costs image throughput under load, and makes the sum refusal unreachable —
+  though it is no longer a candidate fix for this story's wrong answers, which have a cause and a
+  fix below. It would hide the bug rather than end it.
 - **Say what a step is, in the message and the docs.** Keep the rule and name the cause:
   "another request's images filled this step's aligner region; retry" plus the row counts, which
   turns an unsolvable message into a retry. Then `docs/vision-examples.md` must carry the same.

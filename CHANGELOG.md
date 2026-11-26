@@ -28,11 +28,13 @@
   region is bounded per step, and a step can carry several requests. Two one-image requests posted at
   the same instant land in one step, and both answers describe one of the two images — with HTTP 200,
   so nothing reports it. Posted 0.1 s apart, each gets a step of its own and both are correct. Images
-  inside one request, and images across the turns of one conversation, are unaffected. Until this is
-  fixed, send image requests one at a time where the answer must be right. The same per-step sum also
-  makes two 1280 x 800 screenshots in flight together a 400 ("the step's images need 1240 aligner
-  rows") that neither one alone would be. Measured on 8 cards, with the hypotheses ruled out, in
-  goals/vision-tower/reports/step-batch-image-cross-talk.md
+  inside one request, and images across the turns of one conversation, are unaffected. The cause is
+  the step's media table: a prefill step runs its rows one at a time and gives each row's fill the
+  whole step's image list, so a row that starts where another row starts merges that row's image.
+  Until this is fixed, send image requests one at a time where the answer must be right. The same
+  per-step sum also makes two 1280 x 800 screenshots in flight together a 400 ("the step's images
+  need 1240 aligner rows") that neither one alone would be. Measured on 8 cards and diagnosed without
+  a card, in goals/vision-tower/reports/step-batch-image-cross-talk.md
   (goals/vision-tower/19-two-image-requests-in-one-step-answer-one-image.md).
 - **DeepSeek-V4.1-Flash answers a question about one image.** The Gaudi runner runs the checkpoint's
   vision tower (the 32-block ViT and the 3 x 3 aligner) on the cards, and the embedding graph merges

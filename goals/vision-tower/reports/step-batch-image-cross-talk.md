@@ -60,6 +60,69 @@ Each of these was a plausible cause and each is measured false.
 The one variable that decides it is **whether the two requests share a prefill step**. That is
 the same fact story 18's `_check_region` is built on.
 
+## The cause
+
+**A prefill step runs its rows one at a time, and each row's fill is given the whole step's image
+list.** `media_table` lists every image in that list whose token span overlaps the row it is
+filling, and the merge takes the first group whose span holds a column. Two requests that start at
+the same position overlap each other's columns, so each row's fill lists both images, the first
+wins everywhere, and every row of the step merges the first row's image.
+
+The three pieces:
+
+- `crates/resin-py/src/gaudi_ds41.rs:1132` — a prefill plan runs `prefill_row` in a loop, one row
+  per call. Inside, `rows.push(0, p, n, …)` (`:1236`) builds a **one-row** `Rows`.
+- `crates/resin-gaudi/src/ds41/mod.rs::media_table` — walks `model.media`, the whole step's list,
+  and lists each image whose span overlaps the row's positions, at `column + start - pos0`. Two
+  sequences of the same prompt length share `pos0`, so each row matches the other's image. The
+  fill has no idea which row of the plan it is filling, so it cannot filter.
+- `models/gaudi/resin_models_gaudi/kernels/vit_merge.c` — scans the groups in order and `break`s on
+  the first whose span holds the column: "the spans do not overlap".
+
+The claim that they do not overlap is `vit_merge.c`'s comment, and it points at
+`crates/resin-py/src/media_payload.rs:657-660`, which enforces ordering and separation **within one
+request's payload**. Nothing separates the rows of a batch, and no code ever claimed to.
+
+A probe on the real code, no card needed, on a step of two rows starting at position 0 with one
+2 x 3 image each (`(1,2,3,base 0)` and `(5,2,3,base 6)`), filling **row 1**:
+
+```
+row 1's media table: [[1, 2, 3, 0], [5, 2, 3, 6]]
+                      ^^^^^^^^^^^ row 0's image, listed at row 1's own step column 1
+```
+
+`crates/resin-gaudi/src/ds41/mod.rs::a_row_of_a_multi_row_prefill_lists_another_rows_image` pins
+that output. A fixing change inverts it.
+
+The speculative path has the same absence and shows it more bluntly. `speculate` (`gaudi_ds41.rs:878`)
+pushes **all** `b` rows into one `StepRows`, at columns `r * width` and their own `starts`, and the
+verify step is one fill. A probe of that shape — two rows at the same `pos0`, one 2 x 3 image each —
+gives:
+
+```
+verify step groups: [[-7, 2, 3, 0], [-7, 2, 3, 6]]
+                                  two groups, the same step column
+```
+
+The probe gives row 1 a `pos0` of 8 against an image whose span is positions 1..9, so its span does
+reach the row — longer than a real decode row's, which story 18's phase rule counts on ending before
+`pos0`. Whether a real decode step can reach an image's rows is a separate question and this run did
+not settle it. It is recorded because the missing row index is one fact about `media_table`, not one
+about prefill, and the same absence shows in a shape that takes one fill.
+
+The aligner region itself is **not** the problem. `VisionTower.meta` stacks the bases across every
+image of the step, and `run` writes each image at its own base, so both images' rows are sitting in
+the region correctly. Only the listing is wrong: the merge is never told that the second image owns
+those columns.
+
+This explains every measurement above. Two 200-token prompts put their spans at the same step
+columns, so they collide; the first image of the step wins, which is why the **first** request of
+each run is the right one and the rest repeat it. Larger images usually survive because the tower
+is slower per image (~190 ms at 256 rows, ~30 ms at 169), which narrows the window in which the
+second request is admitted into the same plan — the same reason `--delay` fixes it. Nothing about
+image geometry is involved, which is why 100 x 100 and 300 x 300, whose rows are identical, differ
+only in how often the race is won.
+
 ## Why it is not a story 17 or 18 defect, and what they changed
 
 Stories 17 and 18 add checks. Neither packs rows, lists images in a step, nor merges anything:
@@ -80,26 +143,9 @@ have been served and one of them would have read the other's rows. Inside the ru
 requests, 338 rows, well under 1024 — the server still answers silently and wrongly, which is the
 behaviour story 17 exists to end, in a place story 17 does not look.
 
-## The two things the batch rule needs
-
-1. **A step's images must reach their own rows.** Where a step selects several image requests,
-   each row's span must merge from its own image. Today the step's media table appears to carry
-   the images of all rows in one list, and the merge's column arithmetic is relative to the step,
-   so two rows with prompts of the same shape can both be merged from one image
-   (`crates/resin-gaudi/src/ds41/mod.rs::media_table`, `vision.py::vmeta_groups`,
-   `kernels/vit_merge.c`). The first thing to establish is what the merge kernel uses to decide
-   which row a group belongs to, because `media_table` writes no row index into the group.
-2. **Decide the client contract for a step's sum.** Story 18 says a step's rows are a sum over
-   requests, so two requests of 620 rows each are refused together, each of which succeeds alone.
-   That is a real refusal for a client that broke no rule per request, and the 400 says "send
-   fewer images per request" — advice that cannot help, since the client sent one.
-   `docs/vision-examples.md` promises "one image always fits", which a concurrent pair disproves.
-
 ## Where the step's sum is enforced unevenly
 
-From the same window, N concurrent one-image requests:
-
-| request | rows in the step | outcome |
+| request | rows summed | outcome |
 |---|---|---|
 | 4 x 1280 x 800 | 2480 | 400, all four (step guard) |
 | 2 x 1280 x 800 | 1240 | 400, both (step guard) |
@@ -107,8 +153,34 @@ From the same window, N concurrent one-image requests:
 | 7 x 100 x 100 | 1183 | **served** |
 | 9 x 100 x 100 | 1521 | **served**, 3/9 correct |
 
-The large sizes trip `_check_region`; the small ones never do, because the step's 2048-token
-prefill chunk fills before the step's rows pass 1024. So the guard that makes the batch case safe
-for big images does not run for small ones, and the small-image case answers 200 with the wrong
-image. Whether the served 1183-row step merges more rows than the region holds is the question the
-next story has to answer; the 3/9 above is consistent with it doing so.
+This is not two rules. `_check_region` sums `plan.media` over the rows of **one plan**, and how
+many requests land in one prefill plan is a scheduling race. A 1280 x 800 request holds the tower
+long enough that a concurrent pair is usually planned together, so the sum is visible and the guard
+fires. Nine 100 x 100 requests are planned in several small plans, none of them passing 1024 on its
+own, so the guard sees a small sum each time and never fires — and each multi-row plan answers from
+its first row's image. The 3/9 is consistent with two or three plans of three or four rows each.
+
+## The fix, and what it touches
+
+The listing needs a row. Two shapes, both small:
+
+- **Tell the fill which row it is filling.** `prefill_row` knows `r`; pass it down, and give
+  `Model.media` a row index per image (or a `media_indptr` alongside `Rows`). `media_table` then
+  lists the images of that row alone. The region already holds them at the right base, so nothing
+  else moves, and `vit_merge.c` needs no change: each column then meets one span.
+- Or **give each row its own media table**, if the fill ever wants one table per launch. That is a
+  kernel change and a wider step-table change; the first option needs neither.
+
+`vision.py::vmeta_groups` mirrors `media_table` and has the same one-list-per-step shape, so it
+changes with it. Story 04 (several images in one request) and story 07 (the align cache) both
+travel through `meta` and `run`, which are correct as they stand — a fix that changed `meta`'s
+stacking would break them, and neither is a reason to leave this.
+
+## The client contract a step's sum needs
+
+Story 18 makes a step's images a sum over its rows, so two requests of 620 rows each are refused
+together when each succeeds alone. The refusal is right on its own terms and the server stays up,
+but the 400 says "send fewer images per request" to a client that sent **one**, and
+`docs/vision-examples.md` promises "one image always fits", which a concurrent pair disproves. The
+fix above does not remove that: a step's rows still stack in one 1024-row region. The message and
+the docs should name the real cause — another request's images filled the step — and say to retry.

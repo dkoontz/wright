@@ -3,6 +3,45 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-26 — Story 19's cause, found without a card (coordinator)
+
+The leading suspicion in the entry below was right in its direction and wrong in its detail. It is
+not the aligner region and not the align cache. **A prefill step runs its rows one at a time, and
+each row's fill is handed the whole step's image list.**
+
+- `crates/resin-py/src/gaudi_ds41.rs:1132` loops `for r in 0..plan.sequence_ids.len()` calling
+  `prefill_row`, which builds a **one-row** `Rows` (`rows.push(0, p, n, …)`, `:1236`). The fill
+  cannot see which plan row it is filling.
+- `ds41::media_table` then lists every image of `model.media` — the whole step — whose span overlaps
+  that one row's positions. Two requests of the same prompt length share `pos0`, so each row matches
+  the other's image: filling **row 1** of a two-row step writes `[[1, 2, 3, 0], [5, 2, 3, 6]]` — row
+  0's image, at row 1's own step column.
+- `vit_merge.c` takes the first group whose span holds a column and `break`s, because "the spans do
+  not overlap". Within one request they cannot (`media_payload.rs:657`); nothing across the rows of a
+  batch ever claimed otherwise.
+
+The probe is `story_19_a_row_of_a_multi_row_prefill_lists_another_rows_image` in `ds41/mod.rs`: two
+rows, one image each, no card. It asserts today's output, so it inverts when the bug is fixed.
+
+The region is innocent. `VisionTower.meta` stacks the bases across the step's images and `run`
+writes each at its own base, so both images' rows are sitting in the region correctly — the merge is
+just never told the second image owns those columns. That retires the 100 x 100 versus 300 x 300
+puzzle too: no geometry is involved, only how often the arrival race puts two requests into one
+plan, which is the same reason a 0.1 s delay fixes it and a 256-row image (~190 ms of tower) usually
+dodges it where a 169-row one (~30 ms) does not.
+
+It also explains the uneven guard noted below. `_check_region` sums one **plan**'s rows, and how many
+requests land in one plan is that same race. Two 1280 x 800 requests are slow enough to be planned
+together, so the sum shows and the guard fires; nine 100 x 100 requests are planned in several small
+plans that never pass 1024, so the guard sees a small sum each time. Not two rules — one plan
+boundary, seen from two sides.
+
+The fix is a row index. `prefill_row` knows `r`; pass it down and give `Model.media` a row per image
+(or a `media_indptr` beside `Rows`), and `media_table` lists that row's images alone. No kernel
+change, no region change; `vmeta_groups` mirrors it. **The fix is not written here.** A card-less
+green on a multi-row prefill would mean little: the region's rows arrive from the side arena and
+cannot be checked without hardware.
+
 ## 2026-11-26 — Stories 17 and 18 verified on Typhon; story 19 opened (card window)
 
 The Typhon window opened. Deployed `0e863b8` to `~/inference/wright-vision/ds4.1/repo`
@@ -79,10 +118,11 @@ purpose: a `588ac09` boot (~25 min) would prove it predates the stories.
 
 The leading suspicion, in
 [reports/step-batch-image-cross-talk.md](reports/step-batch-image-cross-talk.md): the step's media
-table is one flat list of `(start column, H, W, aligner base)` with no row index, the merge scans it
-by step column and takes the first group whose span holds the column, and `media_table`'s own
-comment asserts "spans cannot overlap" — true inside one request, unproven across the rows of a
-batch. The first thing to read is `crates/resin-gaudi/src/ds41/mod.rs::media_table`, and a
+table is one flat list of `(start column, H, W, base)` with no row index, the merge scans it by step
+column and takes the first group whose span holds the column, and `media_table`'s own comment asserts
+"spans cannot overlap" — true inside one request, unproven across the rows of a batch. **Resolved
+since, and the entry above supersedes the detail: the region is innocent, and the listing is the
+bug.** The first thing to read is `crates/resin-gaudi/src/ds41/mod.rs::media_table`, and a
 hardware-free test of two rows with one image each can show the answer without a card.
 
 The same runs show the batch sum reaching a client for the first time: two requests of 620 rows
