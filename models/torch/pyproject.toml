@@ -6,7 +6,7 @@ build-backend = "uv_build"
 name = "resin-models-torch"
 version = "0.1.0"
 description = "Reference LLM implementations for Resin, in PyTorch"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 license = "Apache-2.0"
 dependencies = [
   "resin==0.1.0",

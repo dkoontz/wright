@@ -44,7 +44,7 @@ Read `docs/architecture.md` first, then `RESIN.md`, then the topic docs
 
 ## Commands
 
-Set up the environment (uses `uv`, Python >= 3.11):
+Set up the environment (uses `uv`, Python >= 3.13):
 
 ```bash
 uv sync --locked --no-default-groups --group gaudi-dev   # development
@@ -90,7 +90,7 @@ uv run wright --model <checkpoint-directory>   # or: uv run python scripts/serve
 ## Conventions
 
 - Python: ruff (rules E4, E7, E9, F, I, TID252), no relative imports,
-  absolute imports everywhere. Type-check with `ty`, not mypy. Python 3.11
+  absolute imports everywhere. Type-check with `ty`, not mypy. Python 3.13
   target.
 - Rust: pinned toolchain in `rust-toolchain.toml` (1.99.1). Clippy must pass
   with `-D warnings`. Format with rustfmt.

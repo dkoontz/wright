@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.13"
 # dependencies = ["httpx>=0.28,<1"]
 # ///
 """Bounded chat-completions load, protocol, disconnect, and recovery checks.

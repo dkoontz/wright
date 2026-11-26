@@ -768,7 +768,7 @@ You must have these items. For the exact packages, and for the items that you do
 | **Gaudi driver** | `habanalabs-dkms` and `habanalabs-firmware` |
 | **Synapse API** | `habanalabs-graph`: `libSynapse.so`, `synapse_api.h`, and HCCL (the tests used Synapse 1.24.1) |
 | **TPC-C compiler** | `tpc-clang`, in `habanalabs-tools`, which builds the kernels (the tests used 2.7.33) |
-| **Host tools** | `gcc`, `g++`, Python 3.11 or later, [`rustup`](https://rustup.rs), and [`uv`](https://docs.astral.sh/uv/) |
+| **Host tools** | `gcc`, `g++`, Python 3.13 or later, [`rustup`](https://rustup.rs), and [`uv`](https://docs.astral.sh/uv/) |
 | **Disk** | 29 GB for Qwen3.8-27B, 306 GiB for GLM-5.3-Flash, or 564 GiB for Mistral-Large-4 |
 | **Host memory** | The Mistral-Large-4 tests used 125 GB |
 

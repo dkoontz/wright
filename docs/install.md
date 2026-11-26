@@ -13,7 +13,7 @@ need. The list comes from a trace of a cold start by a new user account on Debia
 | TPC-C compiler | `habanalabs-tools` | `tpc-clang`, which builds the kernels. The tests used version 2.7.33 |
 | C and C++ compilers | `gcc`, `g++` | The native libraries |
 | Rust | [`rustup`](https://rustup.rs) | Builds Resin. `rustup` installs the version from `rust-toolchain.toml`. A distribution `rustc` can be too old |
-| Python 3.11 or later, and `uv` | Your distribution, [`uv`](https://docs.astral.sh/uv/) | The Python environment |
+| Python 3.13 or later, and `uv` | [`uv`](https://docs.astral.sh/uv/) | The Python environment. `uv` fetches a 3.13 interpreter itself, so a card host's system Python can be older |
 
 Wright keeps Resin in the repository. `uv` builds it from source, so you do not install Resin
 separately.
@@ -61,6 +61,11 @@ uv sync --locked --no-default-groups --group gaudi
 ```
 
 To run the tests, use the `gaudi-dev` group in place of the `gaudi` group.
+
+`uv` needs no system Python of its own: it downloads an interpreter when the host has none that
+satisfies `requires-python`. A checkout built on Python 3.12 or earlier needs nothing special — the
+next `uv sync` finds the old environment unusable, rebuilds it on a newer interpreter, and reinstalls
+the locked packages into it.
 
 ## Run as a service
 

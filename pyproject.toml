@@ -7,7 +7,7 @@ name = "resin"
 version = "0.1.0"
 description = "A small Rust substrate for model-specific inference engines"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "LICENSES/*.txt", "NOTICE", "MODIFICATIONS.md", "crates/resin-recipe/licenses/*.txt"]
 authors = [{ name = "Eric Zhang <ekzhang1@gmail.com>" }]
@@ -64,7 +64,7 @@ python-packages = ["resin"]
 features = ["pyo3/extension-module", "gaudi"]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "TID252"]

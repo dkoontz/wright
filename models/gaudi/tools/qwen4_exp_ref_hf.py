@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.13"
 # dependencies = ["torch", "transformers", "numpy"]
 # ///
 """Reference logits for Qwen3.8-Flash-Next from the transformers implementation (``qwen4_exp``), on the CPU in

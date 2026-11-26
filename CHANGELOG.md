@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Wright now needs Python 3.13 or later.** `requires-python` was `>=3.11`, but `uv` picked the
+  interpreter itself and every supported path landed on 3.13 except a card host whose system Python
+  was 3.12 — Ubuntu 24.04, which `docs/install.md` recommends. On 3.11 and 3.12,
+  `dataclasses.replace` raises `ValueError` for a field declared `init=False` where 3.13 and later
+  raise `TypeError` (verified on 3.12, 3.13, 3.14, 3.15 and 3.16), and `BatchView` is built that way.
+  `uv` fetches its own interpreter when the host has none that fits, and a checkout's existing `.venv`
+  is rebuilt on a newer one by the next `uv sync` (measured: a card host's 3.12 venv became 3.15.2,
+  with the locked packages reinstalled). Nothing needs deleting first. `deploy/systemd/wright.service`
+  and the serve scripts run `.venv/bin/wright` directly, so they take the new interpreter with the
+  rebuild and no change.
 - **Fixed: a request whose images overflow one step's aligner region is now refused.** The region
   holds 1024 rows, and a request's images stack into it. Before, the server served the overflow
   with HTTP 200 and wrong content, because the rows past the region read an earlier image. Now the

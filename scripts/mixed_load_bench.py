@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.13"
 # dependencies = ["httpx>=0.28,<1"]
 # ///
 """Measure prefill, decode, and decode while prompt processing runs.

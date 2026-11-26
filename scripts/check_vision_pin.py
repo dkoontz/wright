@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.13"
 # ///
 """Check a DeepSeek-V4.1-Flash checkpoint copy against the pinned vision build.
 
