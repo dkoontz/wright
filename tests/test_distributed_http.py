@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import socket
@@ -343,7 +344,16 @@ def _post(base, rank=None, *, content="hello", headers=None, **options):
     try:
         return urllib.request.urlopen(request, timeout=15)
     except urllib.error.HTTPError as error:
-        error.add_note(error.read().decode())
+        # `HTTPError` is a stream, and reading it drains it: `.fp` and the wrapper's own `read`
+        # are the same object, and the first `read` call caches a bound method on the error. So
+        # put the bytes back in a fresh stream and forget the cached one, or a caller that
+        # inspects the error it just caught sees an empty body —
+        # `test_distributed_http_refusal.py` does `json.load(error)` for `error["type"]`.
+        body = error.read()
+        error.file = error.fp = io.BytesIO(body)
+        for name in ("read", "readline", "readlines", "__iter__", "__next__"):
+            error.__dict__.pop(name, None)
+        error.add_note(body.decode(errors="replace"))
         raise
 
 
