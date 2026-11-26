@@ -45,7 +45,11 @@ def test_the_shared_arena_subtracts_the_vision_cost_from_the_card() -> None:
 
     def plan(vision: bool):
         """Two models of one card, one a DeepSeek-V4.1 build with or without the tower, at the
-        `reserve` `serve_card_models` computes for them: the largest of their reserves."""
+        `reserve` `serve_card_models` computes for them: the largest of their reserves. One such
+        model's own `workspace_reserve` is its text term plus the tower's bytes (story 18), which
+        is the figure that reaches `plan_shared_arena` — a per-model sum, not a maximum of the two
+        terms; `workspace_reserve` composes them, and the check below reads the source of the path
+        that picks the largest of the models' reserves."""
         device = dry_device(total_bytes=MEMORY)
         device.malloc(USED)
         return plan_shared_arena(
@@ -53,7 +57,7 @@ def test_the_shared_arena_subtracts_the_vision_cost_from_the_card() -> None:
             [DS41_SLAB_ROWS, DS41_SLAB_ROWS],
             [0, 0],
             memory_utilization=0.9,
-            reserve=max(TEXT_RESERVE, vision_bytes(MAXLL) if vision else 0),
+            reserve=TEXT_RESERVE + (vision_bytes(MAXLL) if vision else 0),
         )
 
     text, with_vision = plan(False), plan(True)
