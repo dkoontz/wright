@@ -1370,3 +1370,47 @@ fn two_plain_prefills_still_share_a_plan() {
     assert_eq!(model.plans[0].phase, Phase::Prefill);
     assert_eq!(model.plans[0].sequence_ids, [first.id(), second.id()]);
 }
+
+/// Two media-carrying requests at once: the case the story exists for. They never
+/// share a prefill plan, so neither can push the other's aligner rows past the
+/// step's region, and both still decode in one plan.
+#[test]
+fn two_media_carrying_prefills_never_share_a_plan() {
+    let mut engine = engine(0, 8);
+    let mut model = Model::default();
+    let mut first = input(vec![1, 2, 3, 4], 2);
+    first.atomic_prefill_spans = vec![(1, 3)];
+    let mut second = input(vec![5, 6, 7, 8], 2);
+    second.atomic_prefill_spans = vec![(1, 3)];
+    let left = engine.submit(first).unwrap();
+    let right = engine.submit(second).unwrap();
+
+    let mut prefill_plans = 0;
+    let mut shared_decode = false;
+    while engine.has_work() {
+        engine.step(&mut model).unwrap();
+        let plan = model.plans.last().unwrap();
+        match plan.phase {
+            Phase::Prefill => {
+                prefill_plans += 1;
+                assert_eq!(
+                    plan.sequence_ids.len(),
+                    1,
+                    "a prefill plan carries one media-carrying request"
+                );
+            }
+            Phase::Decode => {
+                if plan.sequence_ids.len() == 2 {
+                    shared_decode = true;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        prefill_plans, 2,
+        "each media request prefills in its own plan"
+    );
+    assert!(shared_decode, "the two requests still decode as one batch");
+    assert_eq!(left.take_result().unwrap().len(), 2);
+    assert_eq!(right.take_result().unwrap().len(), 2);
+}
