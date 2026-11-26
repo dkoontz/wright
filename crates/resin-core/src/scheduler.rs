@@ -20,6 +20,50 @@ pub trait Schedulable {
     fn set_running(&mut self, running: bool);
     fn turn_ordinal(&self) -> u128;
     fn set_turn_ordinal(&mut self, turn: u128);
+
+    /// Whether this item wants a prefill step of its own, because its rows
+    /// share a device buffer that a step holds one request of.
+    ///
+    /// A prefill cohort of such an item holds exactly that item, so two items
+    /// that answer `true` never share a prefill step. Decode is untouched: a
+    /// decode cohort keeps keying on [`Schedulable::batch_key`], so many such
+    /// rows still decode in one step.
+    ///
+    /// The default keeps every other implementor cohorting on its batch key.
+    fn prefill_alone(&self) -> bool {
+        false
+    }
+}
+
+/// The cohort an item answers while a cohort of one phase is selected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CohortIdentity {
+    /// An item that cohorts with its equals: `(phase, batch_key)` is the pair
+    /// the scheduler has always grouped on. `batch_key=None` is a real key.
+    Key(Phase, Option<u64>),
+    /// A [`Schedulable::prefill_alone`] item during prefill: a cohort of one,
+    /// named by its turn ordinal, which is unique in the ready queue. No other
+    /// item can answer this identity, so no other item joins its cohort.
+    Alone(u128),
+}
+
+/// The cohort identity an item answers while a cohort of `phase` is selected.
+///
+/// Every filter that decides "is this candidate in the anchor's cohort" asks
+/// this one question, so the phase rule and the alone rule cannot be missed at
+/// one of them. A normal item answers `(phase, batch_key)`: its own phase is
+/// part of the identity, so a cohort still never mixes phases. An item that
+/// wants the step to itself answers `Alone(turn)` in prefill and nothing else.
+///
+/// `prefill_alone` is consulted here and nowhere else. That is what limits the
+/// rule to prefill: in decode the answer is `Key` whatever `prefill_alone`
+/// says, so a batch of many media-carrying rows keeps decoding in one step.
+fn cohort_identity(item: &impl Schedulable, phase: Phase) -> CohortIdentity {
+    if phase == Phase::Prefill && item.phase() == Phase::Prefill && item.prefill_alone() {
+        CohortIdentity::Alone(item.turn_ordinal())
+    } else {
+        CohortIdentity::Key(item.phase(), item.batch_key())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -247,14 +291,13 @@ impl<T: Schedulable> Scheduler<T> {
             .is_some_and(|identity| self.ready[identity.index].phase() == Phase::Prefill)
         {
             let anchor = &self.ready[running[0].index];
+            let anchor_identity = cohort_identity(anchor, Phase::Prefill);
             let free = limit - running_count;
             if free == 0 {
                 return running;
             }
             let waiting = self.ready.iter().filter(|item| {
-                !item.is_running()
-                    && item.batch_key() == anchor.batch_key()
-                    && item.phase() == anchor.phase()
+                !item.is_running() && cohort_identity(*item, Phase::Prefill) == anchor_identity
             });
             let Some(max_priority) = waiting.clone().map(Schedulable::priority).max() else {
                 return running;
@@ -267,8 +310,7 @@ impl<T: Schedulable> Scheduler<T> {
                     .filter(|(_, item)| {
                         !item.is_running()
                             && item.priority() == max_priority
-                            && item.batch_key() == anchor.batch_key()
-                            && item.phase() == anchor.phase()
+                            && cohort_identity(*item, Phase::Prefill) == anchor_identity
                     })
                     .take(free)
                     .map(|(index, item)| SelectedIdentity {
@@ -295,6 +337,7 @@ impl<T: Schedulable> Scheduler<T> {
                     .clone()
                     .find(|item| item.priority() == max_priority)
                     .expect("maximum waiting priority has an anchor");
+                let anchor_identity = cohort_identity(anchor, Phase::Prefill);
                 return self
                     .ready
                     .iter()
@@ -302,8 +345,7 @@ impl<T: Schedulable> Scheduler<T> {
                     .filter(|(_, item)| {
                         !item.is_running()
                             && item.priority() == max_priority
-                            && item.batch_key() == anchor.batch_key()
-                            && item.phase() == Phase::Prefill
+                            && cohort_identity(*item, Phase::Prefill) == anchor_identity
                     })
                     .take(limit - running_count)
                     .map(|(index, item)| SelectedIdentity {
@@ -325,13 +367,16 @@ impl<T: Schedulable> Scheduler<T> {
             .clone()
             .find(|item| item.priority() == max_priority)
             .expect("maximum waiting priority has an anchor");
+        // A waiting decode cohort or a waiting prefill cohort, decided by the
+        // anchor's phase. `cohort_identity` answers decode on `batch_key` alone,
+        // so this branch never makes a media-carrying row a cohort of one.
+        let anchor_identity = cohort_identity(anchor, anchor.phase());
         self.ready
             .iter()
             .enumerate()
             .filter(|(_, item)| {
                 item.priority() == max_priority
-                    && item.batch_key() == anchor.batch_key()
-                    && item.phase() == anchor.phase()
+                    && cohort_identity(*item, anchor.phase()) == anchor_identity
             })
             .take(limit)
             .map(|(index, item)| SelectedIdentity {
@@ -352,13 +397,13 @@ impl<T: Schedulable> Scheduler<T> {
         else {
             return Vec::new();
         };
-        let anchor_key = anchor.batch_key();
         let anchor_phase = anchor.phase();
+        let anchor_identity = cohort_identity(anchor, anchor_phase);
         self.ready
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                item.is_running() && item.batch_key() == anchor_key && item.phase() == anchor_phase
+                item.is_running() && cohort_identity(*item, anchor_phase) == anchor_identity
             })
             .take(limit)
             .map(|(index, item)| SelectedIdentity {
@@ -376,12 +421,12 @@ impl<T: Schedulable> Scheduler<T> {
         else {
             return Vec::new();
         };
-        let anchor_key = anchor.batch_key();
+        let anchor_identity = cohort_identity(anchor, phase);
         self.ready
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                item.is_running() && item.batch_key() == anchor_key && item.phase() == phase
+                item.is_running() && cohort_identity(*item, phase) == anchor_identity
             })
             .take(self.max_running_requests.get())
             .map(|(index, item)| SelectedIdentity {
@@ -852,5 +897,212 @@ mod tests {
         scheduler.enqueue(item(4, 0, None, Phase::Prefill));
         scheduler.restore_rejected(rejected);
         assert_eq!(ready_ids(&scheduler), [1, 2, 3, 4]);
+    }
+
+    /// The smallest `Schedulable` that can answer `prefill_alone`, so these tests
+    /// state the rule without a request, a payload, or a runner.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct MediaItem {
+        id: u32,
+        alone: bool,
+        phase: Phase,
+        running: bool,
+        turn: u128,
+    }
+
+    impl Schedulable for MediaItem {
+        fn priority(&self) -> i32 {
+            0
+        }
+
+        fn batch_key(&self) -> Option<u64> {
+            None
+        }
+
+        fn phase(&self) -> Phase {
+            self.phase
+        }
+
+        fn is_running(&self) -> bool {
+            self.running
+        }
+
+        fn set_running(&mut self, running: bool) {
+            self.running = running;
+        }
+
+        fn turn_ordinal(&self) -> u128 {
+            self.turn
+        }
+
+        fn set_turn_ordinal(&mut self, turn: u128) {
+            self.turn = turn;
+        }
+
+        fn prefill_alone(&self) -> bool {
+            self.alone
+        }
+    }
+
+    fn media_item(id: u32, alone: bool, phase: Phase) -> MediaItem {
+        MediaItem {
+            id,
+            alone,
+            phase,
+            running: false,
+            turn: 0,
+        }
+    }
+
+    fn admitted(id: u32, alone: bool, phase: Phase) -> MediaItem {
+        MediaItem {
+            running: true,
+            ..media_item(id, alone, phase)
+        }
+    }
+
+    fn carrying(id: u32, phase: Phase) -> MediaItem {
+        media_item(id, true, phase)
+    }
+
+    fn plain(id: u32, phase: Phase) -> MediaItem {
+        media_item(id, false, phase)
+    }
+
+    fn media_scheduler(limit: usize, items: Vec<MediaItem>) -> Scheduler<MediaItem> {
+        let mut scheduler = Scheduler::new(NonZeroUsize::new(limit).unwrap());
+        for item in items {
+            scheduler.enqueue(item);
+        }
+        scheduler
+    }
+
+    fn media_ids(items: Vec<&MediaItem>) -> Vec<u32> {
+        items.into_iter().map(|item| item.id).collect()
+    }
+
+    fn media_selected_ids(scheduler: &Scheduler<MediaItem>) -> Vec<u32> {
+        media_ids(scheduler.selected().0)
+    }
+
+    /// The rule: one media-carrying request per prefill step, so the first runs
+    /// alone and the second keeps its place in the queue.
+    #[test]
+    fn two_media_prefills_are_not_one_cohort() {
+        let mut scheduler = media_scheduler(
+            4,
+            vec![carrying(0, Phase::Prefill), carrying(1, Phase::Prefill)],
+        );
+        assert_eq!(media_selected_ids(&scheduler), [0]);
+
+        let (_, selection) = scheduler.selected();
+        let selected = scheduler.take_selected(selection);
+        assert_eq!(media_ids(selected.iter().collect()), [0]);
+        assert_eq!(
+            scheduler.iter().map(|item| item.id).collect::<Vec<_>>(),
+            [1],
+            "the second media request is still ready"
+        );
+        assert_eq!(media_selected_ids(&scheduler), [1]);
+    }
+
+    /// The rule changes nothing for text: two text prefills still share a step.
+    #[test]
+    fn two_text_prefills_share_a_cohort() {
+        let scheduler =
+            media_scheduler(4, vec![plain(0, Phase::Prefill), plain(1, Phase::Prefill)]);
+        assert_eq!(media_selected_ids(&scheduler), [0, 1]);
+    }
+
+    /// A media row does not share a prefill step even with a text row, which
+    /// would cost the aligner region nothing. The rule is stated in requests.
+    #[test]
+    fn media_and_text_prefills_never_share_a_cohort_in_either_order() {
+        let media_first = media_scheduler(
+            4,
+            vec![carrying(0, Phase::Prefill), plain(1, Phase::Prefill)],
+        );
+        assert_eq!(media_selected_ids(&media_first), [0]);
+
+        let mut text_first = media_scheduler(
+            4,
+            vec![plain(0, Phase::Prefill), carrying(1, Phase::Prefill)],
+        );
+        assert_eq!(media_selected_ids(&text_first), [0]);
+        // Once the text row has run, the media row still gets a step of its own.
+        let (_, selection) = text_first.selected();
+        let selected = text_first.take_selected(selection);
+        assert_eq!(media_ids(selected.iter().collect()), [0]);
+        assert_eq!(media_selected_ids(&text_first), [1]);
+    }
+
+    /// The fill path: an admitted text prefill cohort fills vacant slots but
+    /// does not pick up a waiting media-carrying row.
+    #[test]
+    fn an_admitted_text_prefill_picks_up_no_media_row() {
+        let scheduler = media_scheduler(
+            4,
+            vec![
+                admitted(0, false, Phase::Prefill),
+                admitted(1, false, Phase::Prefill),
+                carrying(2, Phase::Prefill),
+                plain(3, Phase::Prefill),
+            ],
+        );
+        assert_eq!(media_selected_ids(&scheduler), [0, 1, 3]);
+    }
+
+    /// The fill path the other way: an admitted media-carrying prefill picks up
+    /// nothing, not even a text row and not even with a spare slot.
+    #[test]
+    fn an_admitted_media_prefill_picks_up_nothing() {
+        let scheduler = media_scheduler(
+            4,
+            vec![
+                admitted(0, true, Phase::Prefill),
+                plain(1, Phase::Prefill),
+                carrying(2, Phase::Prefill),
+            ],
+        );
+        assert_eq!(media_selected_ids(&scheduler), [0]);
+    }
+
+    /// Decode is untouched: cohorting stays on `batch_key` alone, so a batch of
+    /// many media-carrying rows still decodes in one step.
+    #[test]
+    fn media_decode_rows_share_a_cohort() {
+        let mut scheduler = media_scheduler(
+            4,
+            vec![
+                admitted(0, true, Phase::Decode),
+                admitted(1, true, Phase::Decode),
+                carrying(2, Phase::Decode),
+            ],
+        );
+        assert_eq!(media_selected_ids(&scheduler), [0, 1]);
+        assert_eq!(media_ids(scheduler.selected_running().0), [0, 1]);
+        assert_eq!(
+            media_ids(scheduler.selected_running_phase(Phase::Decode).0),
+            [0, 1]
+        );
+
+        let (_, selection) = scheduler.selected();
+        let selected = scheduler.take_selected(selection);
+        scheduler.requeue_survivors(selected);
+        assert_eq!(
+            media_ids(scheduler.selected_running_phase(Phase::Decode).0),
+            [0, 1]
+        );
+    }
+
+    /// A sole media-carrying prefill row still runs.
+    #[test]
+    fn a_sole_media_prefill_runs_alone() {
+        let mut scheduler = media_scheduler(4, vec![carrying(0, Phase::Prefill)]);
+        assert_eq!(media_selected_ids(&scheduler), [0]);
+        let (_, selection) = scheduler.selected();
+        let selected = scheduler.take_selected(selection);
+        assert_eq!(media_ids(selected.iter().collect()), [0]);
+        assert!(scheduler.is_empty());
     }
 }

@@ -492,6 +492,19 @@ impl<P> Schedulable for Request<P> {
     fn set_turn_ordinal(&mut self, turn: u128) {
         self.turn_ordinal = turn;
     }
+
+    /// A prompt that carries media spans stages its images in one device buffer
+    /// that a step holds one request of (story 20), so its prefill step is its
+    /// own cohort. `atomic_prefill_spans` is non-empty exactly when the prompt
+    /// carries media spans (the frontend derives it from the media's
+    /// `token_spans`), whatever the model: the rule is model-agnostic.
+    ///
+    /// The scheduler asks this only while it selects a prefill cohort, so
+    /// decode keeps batching these rows normally: two 600-image conversations
+    /// still decode in one step.
+    fn prefill_alone(&self) -> bool {
+        !self.atomic_prefill_spans.is_empty()
+    }
 }
 
 type ScheduledRow = SequenceStep;
@@ -2719,6 +2732,22 @@ fn build_plan<P: Clone>(
     if scheduled_rows.iter().any(|row| row.phase != phase) {
         return Err(Error::internal(
             "scheduler selected requests from different phases",
+        ));
+    }
+    // Prefill cohorts hold one media-carrying request and no other row (story
+    // 20): the scheduler gives an item whose `atomic_prefill_spans` is non-empty
+    // a prefill cohort of one, and this makes that a checked plan invariant
+    // rather than an assumption. Decode is exempt on purpose, because a decode
+    // step may carry many such rows.
+    if phase == Phase::Prefill
+        && requests
+            .iter()
+            .filter(|request| !request.atomic_prefill_spans.is_empty())
+            .count()
+            > 1
+    {
+        return Err(Error::internal(
+            "scheduler selected more than one media-carrying request into a prefill step",
         ));
     }
 

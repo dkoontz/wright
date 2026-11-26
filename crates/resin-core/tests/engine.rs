@@ -1307,3 +1307,66 @@ fn failure_after_next_enqueue_keeps_transferred_lease_quarantined() {
         assert!(engine.close(&mut model).is_err());
     }
 }
+
+/// One media-carrying submission per prefill step: two requests whose prompts
+/// carry media spans never share a prefill plan, so a step's aligner rows are
+/// one request's rows (story 20). Their decode rows still batch normally.
+#[test]
+fn a_media_carrying_prefill_runs_in_a_plan_of_its_own() {
+    let mut engine = engine(0, 8);
+    let mut model = Model::default();
+    let mut carrying = input(vec![1, 2, 3, 4], 2);
+    carrying.atomic_prefill_spans = vec![(1, 3)];
+    let media = engine.submit(carrying).unwrap();
+    let text = engine.submit(input(vec![5, 6, 7, 8], 2)).unwrap();
+
+    // The first step runs one request only, and it is the media-carrying one.
+    engine.step(&mut model).unwrap();
+    assert_eq!(model.plans.len(), 1);
+    assert_eq!(model.plans[0].phase, Phase::Prefill);
+    assert_eq!(model.plans[0].sequence_ids, [media.id()]);
+
+    // The text request prefills alone in the next step.
+    engine.step(&mut model).unwrap();
+    assert_eq!(model.plans.len(), 2);
+    assert_eq!(model.plans[1].phase, Phase::Prefill);
+    assert_eq!(model.plans[1].sequence_ids, [text.id()]);
+
+    // Decode is untouched: both requests decode in one plan.
+    let mut shared_decode = false;
+    while engine.has_work() {
+        engine.step(&mut model).unwrap();
+        let plan = model.plans.last().unwrap();
+        if plan.phase == Phase::Decode && plan.sequence_ids.len() == 2 {
+            shared_decode = true;
+        }
+        let prefill_rows = model
+            .plans
+            .iter()
+            .filter(|plan| plan.phase == Phase::Prefill)
+            .flat_map(|plan| plan.sequence_ids.iter().copied())
+            .collect::<Vec<_>>();
+        // No prefill plan ever carried two media-carrying rows; only `media`
+        // carries spans here, so no prefill plan ever pairs it with a text row
+        // either.
+        assert!(prefill_rows.iter().filter(|id| **id == media.id()).count() <= 1);
+    }
+    assert!(shared_decode, "the two requests still decode as one batch");
+    assert_eq!(media.take_result().unwrap().len(), 2);
+    assert_eq!(text.take_result().unwrap().len(), 2);
+}
+
+/// The rule does not touch text: two plain submissions still share one prefill
+/// plan, which is what the rest of this suite already relies on.
+#[test]
+fn two_plain_prefills_still_share_a_plan() {
+    let mut engine = engine(0, 8);
+    let mut model = Model::default();
+    let first = engine.submit(input(vec![1, 2, 3, 4], 1)).unwrap();
+    let second = engine.submit(input(vec![5, 6, 7, 8], 1)).unwrap();
+
+    engine.step(&mut model).unwrap();
+    assert_eq!(model.plans.len(), 1);
+    assert_eq!(model.plans[0].phase, Phase::Prefill);
+    assert_eq!(model.plans[0].sequence_ids, [first.id(), second.id()]);
+}
