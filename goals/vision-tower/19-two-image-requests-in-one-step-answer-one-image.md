@@ -20,7 +20,7 @@ want  3 on a green background  -> 200 "14 red"     the other request's image, bo
 ```
 
 Eight trials of two requests sent together: the second request named the first request's image
-8/8. The same two requests, 0.1 s or more apart, so each gets a step of its own: 8/8 correct.
+8/8. The same two requests, 0.1 s to 5 s apart, so they are never batched: 8 trials, 8/8 correct.
 Eight requests sent at once: 3/8, and the wrong answers come in runs — four requests saying `3`,
 four saying `55` — several requests sharing one step and one image.
 

@@ -126,7 +126,7 @@ sent together:  prefill done ... in 351.5 ms / prefill done ... in 351.5 ms   (o
                 -> 2 correct
 ```
 
-Sent together, 8 trials: 0/8 trials fully right. 0.1 s apart or more, 8 trials: 8/8. Nine at once:
+Sent together, 8 trials: 0/8 fully right. Spread over 0.1 s to 5 s, 8 trials: 8/8. Nine at once:
 3/9, the wrong answers arriving in runs (four `'3'`, four `'55'`).
 
 Measured and ruled out: the region's rows (100 x 100 and 300 x 300 upscale to the same 39 x 39

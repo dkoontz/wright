@@ -23,12 +23,12 @@ uv run --no-sync python goals/vision-tower/evidence/aligner-region-1125/burst.py
     http://HOST:8083/v1 --count 2 --size 100x100 --delay 2     # 2/2 — not batched, both right
 ```
 
-Two requests, eight trials each, `--count 2 --size 100x100`:
+Two requests per trial, `--count 2 --size 100x100`:
 
-| sent | batched | read their own image |
-|---|---|---|
-| together (`--delay 0`) | yes | 0/8 — one right, the other names the first request's image |
-| 0.1 s apart or more | no | 8/8 |
+| sent | batched | trials | read their own image |
+|---|---|---|---|
+| together (`--delay 0`) | yes | 8 | 0/8 — in every trial, one request named the other's image |
+| 0.1 s to 5 s apart | no | 8 | 8/8 |
 
 `serve.log` shows the batching directly. Sent together, both prefills report the same duration and
 the same `computed (cached)` pair — one native call — and their decode step names both IDs:
