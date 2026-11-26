@@ -53,7 +53,19 @@ def test_list_touches_nothing(tmp_path):
     assert (Path(env["WRIGHT_DEPLOY"]) / "cache").is_dir()  # still there
 
 
+def a_wright_server_is_running() -> bool:
+    """Whether this machine runs a `bin/wright` process. The purge script refuses to work while
+    one does, and the refusal is right: it renames the recipe cache out from under a live server.
+    `test_purge_refuses_while_server_up` proves that guard, so a host that is serving simply
+    cannot host the happy-path test — this suite runs on the Gaudi dev host, where a server is
+    often up."""
+    probe = subprocess.run(["pgrep", "-f", "bin/wri[g]ht"], capture_output=True)
+    return probe.returncode == 0
+
+
 def test_purge_renames_and_recreates_cache(tmp_path):
+    if a_wright_server_is_running():
+        pytest.skip("a wright server runs on this host; purge refuses by design")  # ty: ignore[too-many-positional-arguments]
     env = deploy_tree(tmp_path)
     cache = Path(env["WRIGHT_DEPLOY"]) / "cache"
     (cache / "marker").write_text("keepme")
