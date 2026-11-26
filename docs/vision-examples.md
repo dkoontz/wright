@@ -144,21 +144,23 @@ asks of the region. Earlier builds answered such a request with HTTP 200 and wro
 because rows past the region took the place of an earlier image.
 [The measurements](../goals/vision-tower/reports/aligner-region-cap.md) record that behavior.
 
-### Requests that run together share a step
-
-The limit is per step, and a step can carry more than one request. The engine counts the rows of
-every image it runs together, so **two requests whose images each fit can still be refused when
-the server runs them in one step**: two 1280 x 800 screenshots (620 rows each) in flight together
-come back 400 with `the step's images need 1240 aligner rows`, although either one sent alone is
-served. Retry, or send them one at a time.
+The rows a step sums into the region are one request's rows. An image request's prefill step
+carries that request and no other row, so a second image request in flight waits for its own step
+instead of adding to the first one's sum. A request whose own images fit is therefore always
+served, whatever else is in flight, and the refusal above is the only one an image request can
+meet.
 
 **Concurrent image requests each answer from their own image.** Two one-image requests that the
-server puts in one step used to describe one of the two images, both with HTTP 200; builds before
-the [story 19](../goals/vision-tower/19-two-image-requests-in-one-step-answer-one-image.md) fix do
+server runs at the same time used to describe one of the two images, both with HTTP 200; builds
+before the
+[story 19](../goals/vision-tower/19-two-image-requests-in-one-step-answer-one-image.md) fix do
 that, and sending image requests 0.1 s apart was the workaround. The step's media table now names
 the step row that carries each image, so a row merges only its own image. That fix is in the source
 and green without a card; the card measurement of it is still open, so on a build older than it,
-send image requests one at a time if the answer must be right. Images inside one request, and images
+send image requests one at a time if the answer must be right. [Story
+20](../goals/vision-tower/20-one-image-request-per-step.md) then gave each image request its own
+prefill step, so two image requests in flight no longer meet in one step at all, though they still
+decode together. Images inside one request, and images
 across the turns of one conversation, were never affected:
 [../goals/vision-tower/reports/step-batch-image-cross-talk.md](../goals/vision-tower/reports/step-batch-image-cross-talk.md)
 records what was measured and what was ruled out, and
