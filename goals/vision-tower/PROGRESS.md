@@ -3,6 +3,37 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+### The whole suite on Linux: three failures, all older than this window
+
+The CI pytest list on typhon, one process, no cards: **1762 passed, 31 skipped, 3 failed**. None is
+a vision failure and none is new here — all three files were last touched at `e5e5754`, and CI has
+been red since `v0.3.0`.
+
+- `test_gemma_text_only_skips_media_embeddings_and_custom_attention_mask` imports
+  `resin_models_cuda.gemma4.cuda`. Wright deleted `models/cuda/` (the first commit's own change, and
+  `MODIFICATIONS.md:122` lists it), so nothing can satisfy it, and CI skips the file by `--ignore`
+  rather than by a guard. Its two other CUDA-flavored tests pass, because theirs are local imports
+  inside tests that stay meaningful headless.
+- `test_demo_request_error_recovery` runs `tests/demo_ui.test.cjs`, whose `vm` sandbox stubs
+  `document`, `window`, `fetch`, `TextDecoder` and `performance` but not `crypto`. The demo's script
+  (unchanged since `e5e5754`, so browser-fine) reaches for `crypto.getRandomValues`, and the
+  ReferenceError kills all three Node subtests. My mac hits the same wall on node v26, and typhon on
+  v22, so no CI runner is green there.
+- `test_batch_view_derives_canonical_row_geometry` asserts that `replace(batch, positions=…)` raises
+  `TypeError`. Python 3.11 and 3.12 raise `ValueError` — both call `_FIELDS`, and
+  `if f.name in changes` reads the mapping before reading the descriptor — and the repo's own
+  `requires-python` is `>=3.11`, so that assertion never held below 3.13.
+
+The last one matters beyond a test: `docs/install.md` tells a user to run
+`uv sync --locked --group gaudi` on an Ubuntu 24.04 card, which has system Python 3.12, and CI only
+ever sees the 3.13 `uv` picks for itself.
+
+Two of the three want a decision I did not make (drop the CUDA test or guard it; and whether
+`BatchView.replace` should take derived fields on 3.11 and 3.12, which needs a different way of
+expressing the test, and may want `requires-python` raised to match what CI proves). The sandbox's
+missing `crypto` is a plain one-line test-harness bug, but it still changes what "the demo's request
+lifecycle is tested" means, so it is listed rather than quietly patched.
+
 ## 2026-11-26 — Story 19's cause, found without a card (coordinator)
 
 The leading suspicion in the entry below was right in its direction and wrong in its detail. It is
@@ -20,7 +51,7 @@ each row's fill is handed the whole step's image list.**
   not overlap". Within one request they cannot (`media_payload.rs:657`); nothing across the rows of a
   batch ever claimed otherwise.
 
-The probe is `story_19_a_row_of_a_multi_row_prefill_lists_another_rows_image` in `ds41/mod.rs`: two
+The probe is `a_row_of_a_multi_row_prefill_lists_another_rows_image` in `ds41/mod.rs`: two
 rows, one image each, no card. It asserts today's output, so it inverts when the bug is fixed.
 
 The region is innocent. `VisionTower.meta` stacks the bases across the step's images and `run`
@@ -88,8 +119,10 @@ dropped it and the check could not fire), and the purge script's happy-path test
 host that is serving, which is the guard working. It skips with a probe now.
 
 Linux checks, all on typhon: `cargo clippy --locked --workspace --all-targets -- -D warnings` clean;
-`cargo test --locked --workspace` passes except one pre-existing `resin-py` test; the CI pytest list
-is 1419 passed with the four failures above; the story suites are 63 passed, 1 skipped. The
+`cargo test --locked --workspace` passes except one pre-existing `resin-py` test; the four test
+fixes above land in the full CI pytest list, which on Linux is 1762 passed, 31 skipped and 3 failed —
+those three are pre-existing and are the subject of the entry two above. The story suites are 63
+passed, 1 skipped. The
 `resin-py` failure is `output::tests::token_views_keep_numpy_storage_borrowed_until_completion_finishes`,
 which never calls `Python::initialize()` while every other test in the crate that touches Python
 does (six call sites across `lib.rs`, `cache.rs`, `gaudi_exec.rs` and `numa.rs`), so it panics with
