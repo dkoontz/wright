@@ -70,9 +70,9 @@ What is ruled out, each by measurement: an overflow (`the step's images need`, 0
 story 17's ceiling having moved (`cases.py --status` 8/8), media rows colliding with media rows
 (0/12), the text prompt being answered badly alone (8/8 exact), and the step shape (see the filler
 row). Not yet done: the same probe on the pre-story-20 tree, which is story 21's first criterion and
-settles whether this is a regression or an old gap. It needs a rebuild, since `prefill_alone` lives
-in the extension — syncing the probe into a base tree with the current `.so` would still schedule
-like story 20.
+settles whether this is a regression or an old gap. It needs a real build, not a file sync: the rule
+is compiled into `resin/_resin.abi3.so`, so base Python beside the current extension still schedules
+like story 20 and would prove nothing either way.
 
 ### State
 

@@ -128,9 +128,14 @@ columns read back from the card, the way story 04 settled its cause with the sen
 
   trials, then record the corrupted count. This is the ownership question, and it comes first: 12/12
   means the defect predates story 20 and story 20 only made it visible; 0/12 means story 20 caused
-  it and story 20's third criterion is a regression, not an old gap. The check needs no rebuild —
-  `mixed_step.py` is Python and evidence only, so sync the file into the base tree and run it
-  against the base server.
+  it and story 20's third criterion is a regression, not an old gap.
+
+  **This needs a build, not just a sync.** The rule lives in `resin-core`, so it is compiled into
+  `resin/_resin.abi3.so`. Syncing `mixed_step.py` into a base Python tree that still has the current
+  extension would run the base Python against story 20's scheduler and prove nothing. Build the base
+  tree (`scripts/build_gaudi.sh --dev` in a second deploy directory, so the live tree is not moved)
+  and boot it: about 15 minutes to build and 35 to boot. `mixed_step.py` itself is Python only, so it
+  needs no change to run against either build.
 - [ ] Given a device witness of one failing step, when the text row's blended columns are read back,
 
   then the witness names what writes them: the aligner region's rows, the delimiters, or the text
