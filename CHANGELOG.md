@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **`scripts/sync-typhon.sh` publishes through git, so typhon runs a commit you reviewed.** The old
+  rsync path could leave the deploy built from a tree nobody reviewed, and it left no trace of it.
+  The deploy now ends equal to one commit, file for file. A source file you deleted cannot survive
+  on the server and get built, and a hand edit made on the server cannot ride into a result. rsync
+  also skipped a file whose size and modification time matched, even when the bytes differed. The
+  new script names every file it is about to change, moves aside the files no commit holds, and
+  compares file contents at the end, not timestamps. It refuses while a `wright` server runs, and
+  refuses an uncommitted or unpushed edit, so every boot traces to one commit hash. One gap needed
+  its own step: `cache/` sits beside `repo/` where no git command reaches it, so the script renames
+  the recipe cache aside. That costs 2 to 4 s to compile 352 recipes against 3 s warm, and kernels
+  take 20 s either way, against a 20 minute weight load. `--report` prints the drift list and writes
+  nothing. Measured drift on the deploy: 17 files changed, 1 file no commit holds. Gitignored state
+  survives: `.venv/`, `.venv.pre313.nov28` (1.3 GB, not rebuildable), `target/` (7.3 GB) and
+  `resin/_resin.abi3.so`. Set the deploy `origin` to the fork once; the script sets it too. Tested
+  by `tests/test_sync_typhon_script.py`, 9 tests, no card.
+
 - **Fixed: two image requests in flight no longer refuse each other.** One step's aligner region holds
   1024 rows and a step could carry several requests, so two requests whose images each fit were
   refused together: 2 x 1280 x 800 came back 400 with "the step's images need 1240 aligner rows"
