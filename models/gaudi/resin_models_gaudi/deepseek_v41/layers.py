@@ -322,37 +322,19 @@ def engram_graph(device: Device, dims: Dims, tokens: int, part: str = "") -> Gra
     return lg.g
 
 
-def engram_gather_graph(
-    device: Device, dims: Dims, tokens: int, rows: int, row0: int, vocab: int = 0
-) -> Graph:
-    """This rank's share of an Engram lookup: each column's hashed rows ``eg_idx`` (24, T) of the table's rows
-    row0 .. row0 + rows - 1 (``eg_table`` (256, rows) FP8, ``eg_rs`` (rows,) f32), zeros elsewhere -> ``eg_emb``
-    (6144, T), summed over the ranks before ``engram_graph``. With ``vocab``, the rows are hashed here from the
-    columns' tokens ``tok`` (T,) and the host's older-token XORs ``eg_xh`` / ``eg_xl`` (64, T) (``eg_a0`` (2, vocab),
-    ``eg_hp`` (64, 4): see eg_hash.c)."""
+def engram_gather_graph(device: Device, dims: Dims, tokens: int) -> Graph:
+    """This rank's share of an Engram lookup, from the step's staging buffer: column ``t``'s hashed row
+    ``j`` of the table is staged at row ``t * J + j`` when this rank's shard holds it, and is zero when it
+    does not (the host decides that while it fills the staging buffer), so the sum over the ranks is the
+    full lookup. ``eg_table`` is the staging's (256, J*T) FP8 rows, ``eg_rs`` their (J*T,) f32 scales ->
+    ``eg_emb`` (6144, T), summed over the ranks before ``engram_graph``."""
     d, T = dims, tokens
-    lg = LayerGraph(
-        device,
-        f"engram_gather_T{T}_R{rows}_{row0}" + (f"_h{vocab}" if vocab else ""),
-        d,
-        T,
-    )
+    lg = LayerGraph(device, f"engram_gather_T{T}", d, T)
     J = 6144 // 256
-    if vocab:
-        idx = lg.tensor((J, T), I32)
-        lg.node(
-            "rg_eg_hash_f32",
-            [lg.input("tok", (T,), I32), lg.input("eg_a0", (2, vocab), I32), lg.input("eg_xh", (64, T), I32),
-             lg.input("eg_xl", (64, T), I32), lg.input("eg_hp", (64, 4), I32)],
-            [idx],
-        )  # fmt: skip
-    else:
-        idx = lg.input("eg_idx", (J, T), I32)
     lg.node(
         "rg_eg_gather_f32",
-        [lg.input("eg_table", (256, rows), F8), lg.input("eg_rs", (rows,), F32), idx],
+        [lg.input("eg_table", (256, J * T), F8), lg.input("eg_rs", (J * T,), F32)],
         [lg.input("eg_emb", (256 * J, T), F32)],
-        struct.pack("i", row0),
     )
     return lg.g
 

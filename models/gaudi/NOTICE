@@ -27,8 +27,9 @@ The DSpark drafter in resin_models_gaudi/mistral_large4/dspark.py follows llama.
 
 SGLang is licensed under the Apache License, Version 2.0.
 
-The DeepSeek-V4.1 Engram device hash in resin_models_gaudi/kernels/eg_hash.c follows inference/engram.py
-of DeepSeek-V4.1-Flash-1017, revision 1bae0e1088993b9b82de08f59de5be5a34e42170:
+The DeepSeek-V4.1 Engram hash in resin/models/deepseek_v41/engram.py, which every step of this package
+calls on the host, follows inference/engram.py of DeepSeek-V4.1-Flash-1017, revision
+1bae0e1088993b9b82de08f59de5be5a34e42170:
 
   Copyright (c) 2023 DeepSeek
   https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017

@@ -9,10 +9,10 @@
 //! this executor's `forward`, `enqueue` and `release`.
 //!
 //! Steps: prefill chunks (each row's in order, bounded replay's two parts, prompt logprobs scored on the host),
-//! plain decode steps (synchronous, or enqueued: a continuation reads its tokens from the previous step's samples
-//! on the device) and DSpark steps (drafts, then a verify step; acceptance on the host). Each step records its
-//! committed tokens in the Engram context (`Ds41Context`), which the next steps' tables read. With a rank group,
-//! rank 0 sends each runner call to the other ranks (`gaudi_ranks::serve`).
+//! plain decode steps (synchronous: every plan of this model takes that branch, so no continuation is
+//! pipelined; see `NO_OVERLAP`) and DSpark steps (drafts, then a verify step; acceptance on the host). Each step
+//! records its committed tokens in the Engram context (`Ds41Context`), which the next steps' tables read. With a
+//! rank group, rank 0 sends each runner call to the other ranks (`gaudi_ranks::serve`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -64,6 +64,13 @@ pub(crate) const R_SCORE_COL: usize = 18;
 pub(crate) const R_SCORE_BYTES: usize = 19;
 pub(crate) const REGISTERS: usize = 20;
 
+/// DeepSeek-V4.1 never overlaps its decode steps (PLAN.md steps 5 and 6). Every step hashes its Engram ids
+/// on the host, and a pipelined continuation fills no tokens, so a step that overlapped would read the
+/// previous step's ids against its own rows. It is the last term of `enqueue_call`'s `sync` decision, which keeps
+/// every call on `forward_native`; it is not a flag (`--no-overlap` is one), because a model path that could
+/// turn overlap back on would read stale rows.
+pub(crate) const NO_OVERLAP: bool = true;
+
 /// The I/O program's sections.
 const IO_SECTIONS: [&str; 8] = [
     "upload",
@@ -95,6 +102,11 @@ type StagingArgs<'py> = (
     i32,
     (usize, usize, usize, usize, usize),
 );
+
+/// The Engram staging of every shape that has one, from `deepseek_v41.native.build_executor`: per (columns,
+/// prefill) a list of per-Engram-layer dicts (`layer`, `store`, `row0`, `rows`, `host`, `stride`, `bytes`,
+/// `event`), in the step program's Engram layer order. Shapes without staging are absent.
+type EngramArgs<'py> = HashMap<(usize, bool), Vec<Bound<'py, PyDict>>>;
 
 /// One step shape's programs and their sections.
 struct Shaped {
@@ -317,6 +329,99 @@ pub(crate) struct Ds41Executor {
     /// the vision tower's aligner rows, moved between ranks (the tower runs on the driver, which
     /// snapshots them into `host`; a follower's step uploads them before its prefill)
     vision: Option<VisionSide>,
+    /// the Engram staging of every shape that has one: per shape, a layer's host shard, its pinned halves and
+    /// its upload's event
+    engram: HashMap<(usize, bool), EngramSide>,
+}
+
+/// One Engram layer's host shard and the pinned copy a step's gather uploads from it (`ds41::EngramStage`).
+///
+/// `store` is the rank's eighth of the table (`EngramStore.array`), read once per fill; `host`
+/// holds two copies of `J * T * ENGRAM_RECORD` bytes in `stride`-byte halves (the plan's double buffer, as
+/// `Images` has two host copies), and `event` is the slot the step program records once a copy's uploads are on
+/// the stream. Its two regions (`ds41::engram_uploads`) are the gather's `eg_table` then its `eg_rs`. Every step
+/// shape fills this copy: every step hashes its Engram ids on the host, decode shapes too.
+struct EngramLayer {
+    /// the checkpoint's Engram layer index, for a message
+    layer: usize,
+    /// the shard's bytes (`EngramStore.array`), checked once at build time
+    store: Store,
+    /// the shard's first table row, and its row count
+    row0: usize,
+    rows: usize,
+    /// the staged bytes of one copy (`J * T * ENGRAM_RECORD`), inside `stride` bytes
+    bytes: usize,
+    host: Pinned,
+    stride: usize,
+    /// the event slot this layer's step program records after its uploads of the copy `R_IMAGE` names
+    event: i32,
+}
+
+/// A host buffer whose bytes are read but never written: the owner that keeps the allocation alive, its address
+/// and its length, checked contiguous and `uint8` once at build time. `Pinned` is its writable counterpart.
+///
+/// The Engram store is written once, at load (`EngramStore.create`), and nothing writes it again, so a `&[u8]`
+/// over it may be handed to a fill that runs without the GIL.
+struct Store {
+    address: usize,
+    bytes: usize,
+    _owner: Py<PyAny>,
+}
+
+impl Store {
+    fn new(name: &str, array: PyReadonlyArray1<'_, u8>) -> PyResult<Self> {
+        let owner = array.as_any().clone().unbind();
+        let slice = array.as_slice().map_err(|_| {
+            PyValueError::new_err(format!("{name} must be a contiguous uint8 array"))
+        })?;
+        if !(slice.as_ptr() as usize).is_multiple_of(4) {
+            return Err(PyValueError::new_err(format!(
+                "{name} must be 4-byte aligned"
+            )));
+        }
+        Ok(Self {
+            address: slice.as_ptr() as usize,
+            bytes: slice.len(),
+            _owner: owner,
+        })
+    }
+
+    /// The bytes, to read.
+    ///
+    /// # Safety
+    /// Nothing writes the buffer: the Engram store is written once, at load.
+    unsafe fn slice<'a>(&self) -> &'a [u8] {
+        unsafe { std::slice::from_raw_parts(self.address as *const u8, self.bytes) }
+    }
+}
+
+/// One step shape's Engram staging.
+///
+/// One buffer per layer, double buffered by the table image's half (`R_IMAGE`), and one event per layer rather
+/// than one per half. A step of this shape fills its half and then queues the step that uploads it, inside one call
+/// (`fill_with`), so the slot a fill waits on always names the previous step's upload of this shape: two steps of a
+/// shape are never in flight together, and 24 slots fit the runtime's 64 where 48 would not.
+struct EngramSide {
+    /// one per Engram layer, in the step program's Engram layer order (`Tables.engram_ids`'s)
+    layers: Vec<EngramLayer>,
+    /// whether a step of this shape has queued an upload that a later fill must wait for
+    used: bool,
+}
+
+impl EngramSide {
+    /// Wait until the pinned copies are free to write (`Images::take_image`): the last step of this shape's
+    /// uploads, which recorded each layer's event, are done.
+    fn wait_upload(&self, glue: &GaudiGlue, spin_ns: i64) -> Result<(), String> {
+        if !self.used {
+            return Ok(()); // this shape has not uploaded yet
+        }
+        for layer in &self.layers {
+            glue.glue
+                .wait(layer.event, spin_ns)
+                .map_err(|error| format!("Engram layer {}: {error}", layer.layer))?;
+        }
+        Ok(())
+    }
 }
 
 /// The vision tower's step-frame transport: a one-upload program, its pinned source, and the bytes
@@ -561,6 +666,42 @@ impl Ds41Executor {
         let cs0 = self.cs[0].bind(py).readonly();
         let cs1 = self.cs[1].bind(py).readonly();
         let cs_all = [cs0.as_slice()?, cs1.as_slice()?];
+        // The Engram staging of this step: the same half as the table image (`k`), because the step program's
+        // two uploads and the image's upload run in one stream. Every shape with Engram layers fills its own
+        // staging, decode shapes too: every step hashes its Engram ids on the host (PLAN.md step 5), so
+        // `Tables.engram_ids` is never empty for them and the gather reads this step's rows. A fill without
+        // tokens (`with_tokens` false: the DSpark verify path, which uploads nothing) stages nothing, and so
+        // does a model with no Engram layers.
+        let staged =
+            with_tokens && !tables.engram_ids.is_empty() && self.engram.contains_key(&shape);
+        let mut stores: Vec<&[u8]> = Vec::new();
+        let mut shards: Vec<(usize, usize)> = Vec::new();
+        let mut dests: Vec<&mut [u8]> = Vec::new();
+        if staged {
+            // the shape is in the map (checked above)
+            let side = self.engram.get(&shape).expect("checked above");
+            let glue = self.glue.get();
+            let spin = self.spin_ns;
+            let wait = Instant::now();
+            py.detach(|| side.wait_upload(glue, spin))
+                .map_err(|error| post_accept(py, error))?;
+            let waited = since(wait);
+            self.timings.image_wait += waited;
+            for layer in &side.layers {
+                // SAFETY: an Engram store is written once, at load, and the executor only reads it
+                stores.push(unsafe { layer.store.slice() });
+                shards.push((layer.row0, layer.rows));
+                let at = k * layer.stride;
+                // SAFETY: this copy's last upload is done (`wait_upload`), and no device copy reads it until
+                // this step's (the step program's uploads)
+                dests.push(unsafe { layer.host.bytes_mut(at, layer.bytes) });
+            }
+        }
+        let stage = staged.then_some(ds41::EngramStage {
+            stores,
+            shards,
+            dests,
+        });
         // SAFETY: host copy k's last upload is done (take_image), and no device copy reads it until this step's.
         let host = unsafe {
             self.image
@@ -569,21 +710,29 @@ impl Ds41Executor {
         };
         let rows = rows.view();
         let model = &self.model;
-        let counts = py
-            .detach(|| {
-                ds41::fill(
-                    model,
-                    tables,
-                    host,
-                    &rows,
-                    positions,
-                    tokens,
-                    with_tokens,
-                    floor,
-                    cs_all,
-                )
-            })
-            .map_err(PyValueError::new_err)?;
+        let filled = py.detach(|| {
+            ds41::fill(
+                model,
+                tables,
+                host,
+                &rows,
+                positions,
+                tokens,
+                with_tokens,
+                floor,
+                cs_all,
+                stage,
+            )
+        });
+        // The step that uploads this copy is queued only after this fill returns, so a failed fill has no upload
+        // on the stream and the copy can be filled again next time.
+        if filled.is_ok()
+            && staged
+            && let Some(side) = self.engram.get_mut(&shape)
+        {
+            side.used = true;
+        }
+        let counts = filled.map_err(PyValueError::new_err)?;
         self.timings.fill += since(start);
         Ok(counts)
     }
@@ -998,8 +1147,10 @@ impl Ds41Executor {
             };
             let start = Instant::now();
             let (model, rows) = (&self.model, verify.view());
-            py.detach(|| ds41::fill_tokens(model, tables, host, &rows, b * width, Some(&tokens)))
-                .map_err(|error| post_accept(py, error))?;
+            py.detach(|| {
+                ds41::fill_tokens(model, tables, host, &rows, b * width, Some(&tokens), None)
+            })
+            .map_err(|error| post_accept(py, error))?;
             self.timings.fill += since(start);
         }
         self.set_counts(&counts);
@@ -1453,9 +1604,10 @@ impl Ds41Executor {
     /// the io section). `image`: (device table, pinned host copies, stride, first event slot); `staging`: (pinned
     /// sets, stride, first event slot, (tok, lp, top_idx, top_lp, bytes) offsets); `sample`: (pinned sampler
     /// table, offset of its `last`); `geometry`: (slab rows, WINDOW block rows, HISTORY block rows, WINDOW blocks
-    /// per slab); `model`: a dict of the model's numbers.
+    /// per slab); `model`: a dict of the model's numbers; `engram`: the Engram staging of every shape that has
+    /// one (`EngramArgs`), whose absence for a shape leaves its gather's rows stale rather than zero.
     #[new]
-    #[pyo3(signature = (*, glue, fill, context, layout, shapes, image, staging, sample, geometry, model, draft=None, scoring=None, vision=None))]
+    #[pyo3(signature = (*, glue, fill, context, layout, shapes, image, staging, sample, geometry, model, draft=None, scoring=None, vision=None, engram=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1472,6 +1624,7 @@ impl Ds41Executor {
         draft: Option<Bound<'_, PyDict>>,
         scoring: Option<Bound<'_, PyDict>>,
         vision: Option<Bound<'_, PyDict>>,
+        engram: Option<EngramArgs<'_>>,
     ) -> PyResult<Self> {
         let scoring = match scoring {
             Some(d) => {
@@ -1598,6 +1751,80 @@ impl Ds41Executor {
         }
         let (device, host, stride, events) = image;
         let host = Pinned::at_least("image host copies", host, 2 * stride)?;
+        // The Engram staging: a missing shape would leave the gather reading a stale row, so a shape whose step
+        // program has Engram layers must arrive with one store and one pinned pair per layer, and a shape that
+        // arrives without any must have no Engram layer to fill.
+        let mut engram_sides = HashMap::new();
+        for (shape, layers) in engram.unwrap_or_default() {
+            let mut built_layers = Vec::with_capacity(layers.len());
+            for d in &layers {
+                let layer: usize = item(d, "layer")?;
+                let store = d
+                    .get_item("store")?
+                    .ok_or_else(|| {
+                        PyValueError::new_err(format!("Engram layer {layer} has no store"))
+                    })?
+                    .extract::<PyReadonlyArray1<'_, u8>>()?;
+                let store = Store::new(&format!("Engram layer {layer}'s store"), store)?;
+                let (row0, rows) = (item(d, "row0")?, item(d, "rows")?);
+                let bytes: usize = item(d, "bytes")?;
+                let stride: usize = item(d, "stride")?;
+                // the shard is the rank's rows, at the record stride: a mismatch would read past it
+                let shard = store.bytes;
+                if shard != rows * ds41::ENGRAM_RECORD {
+                    return Err(PyValueError::new_err(format!(
+                        "Engram layer {layer}: a shard of {rows} rows holds {shard} bytes, not {}",
+                        rows * ds41::ENGRAM_RECORD
+                    )));
+                }
+                if bytes > stride {
+                    return Err(PyValueError::new_err(format!(
+                        "Engram layer {layer}: {bytes} staged bytes do not fit a copy of {stride}"
+                    )));
+                }
+                let host = d.get_item("host")?.ok_or_else(|| {
+                    PyValueError::new_err(format!("Engram layer {layer} has no host"))
+                })?;
+                let host = Pinned::at_least(
+                    "Engram staging",
+                    host.extract::<PyReadwriteArray1<'_, u8>>()?,
+                    stride + bytes,
+                )?;
+                // Both halves start as zeros. Nothing uploads them until a step's own fill has written this
+                // shape's half, but a fill that writes nothing (a shape a model without Engram layers never
+                // reaches) still leaves the copy defined.
+                // SAFETY: nothing uploads from these bytes before the first fill, and that fill waits for the
+                // event of this shape's previous upload (none yet: `EngramSide::used` starts false).
+                unsafe { host.bytes_mut(0, host.bytes) }.fill(0);
+                built_layers.push(EngramLayer {
+                    layer,
+                    store,
+                    row0,
+                    rows,
+                    bytes,
+                    host,
+                    stride,
+                    event: item(d, "event")?,
+                });
+            }
+            engram_sides.insert(
+                shape,
+                EngramSide {
+                    layers: built_layers,
+                    used: false,
+                },
+            );
+        }
+        // Every shape whose tables carry host Engram ids stages them. A step with Engram layers always has
+        // them now (step 5 gives decode shapes ids too), so a host-hashed shape without staging is a wiring
+        // bug that would leave `eg_gather` reading another step's rows.
+        for (shape, tables) in &fill_tables {
+            if !tables.engram_ids.is_empty() && !engram_sides.contains_key(shape) {
+                return Err(PyValueError::new_err(format!(
+                    "shape {shape:?} hashes its Engram ids on the host but has no staging to fill"
+                )));
+            }
+        }
         let (staging_host, staging_stride, stage_events, (tok, lp, top_idx, top_lp, bytes)) =
             staging;
         let staging_host = Pinned::at_least("staging", staging_host, 2 * staging_stride)?;
@@ -1676,6 +1903,7 @@ impl Ds41Executor {
             ranks: None,
             scoring,
             card_gate: None,
+            engram: engram_sides,
         })
     }
 
@@ -2247,12 +2475,19 @@ impl Ds41Executor {
             ));
         }
         let n = p.sequence_ids.len();
+        // A plan that is not a decode step of at most the widest decode bucket, that scores prompt logprobs, or
+        // that carries media reads tables a pipelined step would leave stale. And this model never pipelines
+        // at all (`NO_OVERLAP`): every step hashes its Engram ids on the host (PLAN.md step 5), and a pipelined
+        // continuation (`feedback` below) fills no tokens, so its tables would hold the previous step's ids
+        // against this step's rows and `eg_gather` would read stale rows. There is no model flag and no path
+        // around it.
         let sync = {
             let this = slf.borrow();
             p.phase != BatchPhase::Decode
                 || p.needs_prompt_logprobs()
                 || n > *this.decode_buckets.last().unwrap_or(&0)
                 || p.media.iter().any(Option::is_some)
+                || NO_OVERLAP
         };
         if sync {
             let out = slf.borrow_mut().forward_native(py, p)?;

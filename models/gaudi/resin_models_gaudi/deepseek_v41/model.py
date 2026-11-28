@@ -41,6 +41,7 @@ from resin_models_gaudi.deepseek_v41.cache import (
     STATE_FLOATS,
     CacheGeometry,
 )
+from resin_models_gaudi.deepseek_v41.engram_store import EngramStore
 from resin_models_gaudi.deepseek_v41.rope import cs_table, layer_frequencies
 from resin_models_gaudi.deepseek_v41.vision import (
     MAXLL,
@@ -52,8 +53,6 @@ from resin_models_gaudi.deepseek_v41.vision import (
 )
 from resin_models_gaudi.deepseek_v41.weights import (
     RankSlices,
-    engram_hash_tables,
-    engram_table,
     prepare_compressed,
     prepare_draft_stage,
     prepare_engram,
@@ -111,6 +110,8 @@ LAYER_TABLES = ("rows", "lat")
 builders take them by layer index, and ``_check_step_tables`` builds that naming for every
 layer the step runs."""
 J = 24  # Engram rows per column: (max n-gram - 1) x heads
+ENGRAM_RECORD = 260  # one Engram table row: 256 bias-7 FP8 bytes, then its f32 scale
+ENGRAM_FP8 = 256  # the FP8 bytes of that record (the gather's eg_table row)
 # the registers of a decode step's native program: sparse, cand, candidate launches, and per index ratio
 # (1, 2) the radix selection and the index launches
 _R_SPARSE, _R_CAND, _R_IXC = 0, 1, 2
@@ -120,7 +121,10 @@ _R_COLUMN = 7  # the column whose logits a one-column head gathers
 # per index ratio, a prefill step's dense attention and its prefiltered selection
 _R_DENSE = {1: 8, 2: 9}
 _R_PF = {1: 10, 2: 11}
-_REGISTERS = 12
+# which half of the pinned Engram staging a step's uploads and its fill read (`Ds41Executor.R_IMAGE`, the
+# table image's own half, so one index names one copy of both)
+_R_ENGRAM = 12
+_REGISTERS = 13
 WORKSPACE_RESERVE = 3 << 30
 # the sampler's outputs for up to MAX_T columns: tokens, logprobs, top ids, top logprobs (256-byte aligned)
 _SAMPLED = {
@@ -132,6 +136,11 @@ _SAMPLED = {
 _SAMPLED_BYTES = 8 * MAX_T + 8 * TOP_MAX * MAX_T
 _SAMPLE_TABLE = 4 * PARAMS * MAX_T + 256  # the rows' parameters, then ``last``
 _SAMPLE_LAST = 4 * PARAMS * MAX_T
+
+
+def engram_stride(record_bytes: int) -> int:
+    """The pinned copy size of one Engram staging buffer: ``record_bytes`` rounded up to 256."""
+    return -(-record_bytes // 256) * 256
 
 
 def bucket(n: int, prefill: bool) -> int:
@@ -295,10 +304,7 @@ class _Tables:
         for layer in model.engram_layers:
             if model.engram == "host":
                 add(f"eg.{layer}", f32, T, 256 * J)
-            elif model.hashed(shape):  # the older tokens' XORs, as (hi, lo) per lane
-                add(f"eg_xh.{layer}", i32, T, 64)
-                add(f"eg_xl.{layer}", i32, T, 64)
-            else:
+            else:  # every step hashes its Engram ids on the host (`Tables.engram_ids`)
                 add(f"eg.{layer}", i32, T, J)
         self.layers = layers
         self.v: list[dict[str, np.ndarray]] = []
@@ -410,6 +416,7 @@ class DeepSeekV41Gaudi:
         self.recipes = recipes or RecipeCache(device)
         self.src = reader(checkpoint)
         self.engram_layers = tuple(e for e in cfg.engram_layer_ids if e < self.n_layers)
+        self.engram_store: dict[int, EngramStore] = {}
         self.replay = replay
         self.cut = self._replay_cut() if replay else None
         self.freqs = {r: layer_frequencies(cfg, r) for r in (0, 1)}
@@ -437,9 +444,7 @@ class DeepSeekV41Gaudi:
         self.w = weights if weights is not None else self._load(barrier)
         self._check_step_tables()  # now the weight names are known too
         log(f"ds41 rank {rank}/{nranks}: weights in {time.time() - t0:.0f} s")
-        self.eg_vocab = 0
         if self.engram_layers and engram == "card":
-            self._hash_tables()
             for layer in (
                 self.engram_layers
             ):  # this rank's rows of wkv: offsets into the whole weight
@@ -724,10 +729,6 @@ class DeepSeekV41Gaudi:
         """whether a step of shape ``s`` computes the Engram wkv product in rank slices and all-gathers it"""
         return self.engram == "card" and self.d.ranks > 1 and self.d.gathered(s.T)
 
-    def hashed(self, s: Shape) -> bool:
-        """whether a step of shape ``s`` hashes its Engram rows on the device (decode, tables on the cards)"""
-        return self.engram == "card" and not s.prefill
-
     def _engram_hash(self):
         if self._hash is None:
             from tokenizers import Tokenizer
@@ -739,34 +740,22 @@ class DeepSeekV41Gaudi:
             )
         return self._hash
 
-    def _hash_tables(self) -> None:
-        """Each Engram layer's ``eg_hash`` tables (``eg_a0``, ``eg_hp``), uploaded once."""
-        h = self._engram_hash()
-        self.eg_vocab = len(h.token_map)
-        for layer in self.engram_layers:
-            if f"l{layer}.eg_a0" in self.w:
-                continue
-            for name, a in engram_hash_tables(
-                h, self.cfg.engram_layer_ids.index(layer)
-            ).items():
-                self.w[f"l{layer}.{name}"] = address = self.device.malloc(
-                    max(256, a.nbytes)
-                )
-                self.device.h2d(address, np.ascontiguousarray(a))
-
     def _load_table(self, loader: WeightLoader, layer: int) -> None:
-        """This rank's rows of an Engram table, converted in chunks."""
-        dev, w = self.device, loader.w
+        """This rank's rows of an Engram table, converted in chunks into a system-RAM store.
+
+        No device table is allocated: the store holds the bytes, ``eg_row0`` / ``eg_rows`` keep the rank's
+        shard extent, and ``_engram_stage`` allocates the per-step staging that ``eg_gather`` reads
+        (``eg_table`` (256, J*T) FP8 / ``eg_rs`` (J*T,) f32) with the pinned copy the fill writes. The
+        staged rows themselves are written by the native executor's fill (``ds41::stage_engram``) and
+        uploaded by the step program's two ``Op::Upload`` calls; see goals/engram-host-offload/PLAN.md
+        steps 3 and 4."""
+        w = loader.w
         total = self.src.info(f"layers.{layer}.engram.embed.weight")[1][0]
         rows = table_rows(total, self.rank, self.nranks)
         n = rows.stop - rows.start
-        w[f"l{layer}.eg_table"] = table = loader.malloc(256 * n)
-        w[f"l{layer}.eg_rs"] = scales = loader.malloc(4 * n)
+        self.engram_store[layer] = EngramStore.create(self.src, layer, rows)
         w[f"l{layer}.eg_row0"] = rows.start
         w[f"l{layer}.eg_rows"] = n
-        for first, data, rs in engram_table(self.src, layer, rows):
-            dev.h2d(table + 256 * first, data)
-            dev.h2d(scales + 4 * first, rs)
 
     # ------------------------------------------------------------------ buffers and graphs
     def _buffers(self) -> None:
@@ -847,6 +836,40 @@ class DeepSeekV41Gaudi:
         if self.cut is not None:
             # bounded replay: the kept columns' streams, partial and coefficients pass through here
             self.replay_scratch = buf(4 * (NS * H + H + 24) * bucket(self.replay, True))
+        self._engram_stage()
+
+    def _engram_stage(self) -> None:
+        """The Engram staging a step's gather reads: the card tensors, the pinned host copies and the events.
+
+        Card, per step shape and Engram layer: ``eg_table`` ``(256, J * T)`` FP8 and ``eg_rs`` ``(J * T,)``
+        f32, the pair the gather binds under those two names. They are keyed per shape in
+        ``self.engram_stage[(shape, layer)]`` and not in ``self.io``, because ``self.io`` holds one address
+        per name while these are a shape's own: a name-keyed entry would bind another shape's buffers.
+        ``_program`` binds them from the dict.
+
+        Host, per (shape, layer): the pinned double-buffered copy the fill writes and the event its upload
+        records, as ``Images`` does in ``crates/resin-py/src/gaudi_exec.rs`` (``host_buffer(2 * stride)``,
+        ``stride`` rounded up to 256, one event per pair). A record is 260 bytes (256 FP8 then the f32 row
+        scale), so a copy holds ``J * T * 260`` bytes and the upload splits it into the two tensors.
+
+        Step 4 (PLAN.md) emits the uploads from these copies, before each layer's gather; this only
+        allocates what they need.
+        """
+        self.engram_stage: dict[tuple[Shape, int], tuple[int, int]] = {}
+        self.engram_stage_host: dict[tuple[Shape, int], np.ndarray] = {}
+        self.engram_stage_event: dict[tuple[Shape, int], int] = {}
+        if not (self.engram_layers and self.engram == "card"):
+            return
+        for s in self.shapes:
+            for layer in self.engram_layers:
+                table = self._malloc(engram_stride(ENGRAM_FP8 * J * s.T))
+                rs = self._malloc(engram_stride(4 * J * s.T))
+                self.engram_stage[s, layer] = (table, rs)
+                stride = engram_stride(J * s.T * ENGRAM_RECORD)
+                self.engram_stage_host[s, layer] = self.device.host_buffer(
+                    2 * stride, np.uint8
+                )
+                self.engram_stage_event[s, layer] = self.device.event_slots(1)
 
     def _graphs(self) -> dict[tuple, object]:
         dev, d, cfg, nb = self.device, self.d, self.cfg, self.arena_blocks
@@ -959,14 +982,9 @@ class DeepSeekV41Gaudi:
                     graphs["eg_gate", s] = L.engram_graph(dev, d, T, part="gate")
                 else:
                     graphs["eg", s] = L.engram_graph(dev, d, T)
-                if self.engram == "card":
-                    rows, row0 = (
-                        self.w[f"l{layer}.eg_rows"],
-                        self.w[f"l{layer}.eg_row0"],
-                    )
-                    graphs["eg_gather", s, rows, row0] = L.engram_gather_graph(
-                        dev, d, T, rows, row0, self.eg_vocab if self.hashed(s) else 0
-                    )
+            if self.engram_layers and self.engram == "card":
+                # one graph for every Engram layer: it reads the step's staging buffer by position only
+                graphs["eg_gather", s] = L.engram_gather_graph(dev, d, T)
             for R_ in (
                 (1,) if s.prefill else (1, T)
             ):  # a prefill chunk samples its last column
@@ -1110,21 +1128,11 @@ class DeepSeekV41Gaudi:
                     else t(f"eg.{layer}")
                 }
                 if self.engram == "card":
-                    rows, row0 = (
-                        self.w[f"l{layer}.eg_rows"],
-                        self.w[f"l{layer}.eg_row0"],
-                    )
-                    idx = (
-                        {
-                            "tok": t("tok"),
-                            "eg_xh": t(f"eg_xh.{layer}"),
-                            "eg_xl": t(f"eg_xl.{layer}"),
-                        }
-                        if self.hashed(s)
-                        else {"eg_idx": t(f"eg.{layer}")}
-                    )
+                    table, rs = self.engram_stage[s, layer]
                     ops["eg_gather"] = self._op(
-                        self.r["eg_gather", s, rows, row0], layer, {**idx, **eg}
+                        self.r["eg_gather", s],
+                        layer,
+                        {**eg, "eg_table": table, "eg_rs": rs},
                     )
                 ops["eg"] = self._op(
                     self.r["eg", s],
@@ -1402,6 +1410,29 @@ class DeepSeekV41Gaudi:
         def launch(op) -> None:
             native.launch(op.recipe.handle, op.slots.tolist(), op.addresses.tolist())
 
+        def upload_engram(layer: int, op) -> None:
+            """The step's Engram staging to the card, then ``op``'s launch and its upload's event: the two
+            contiguous runs of the pinned copy half ``_R_IMAGE`` names (``ds41::engram_uploads``), as the same
+            ``Op::Upload`` the table image uses. All three are stream ops, so the launch that reads
+            ``eg_table`` / ``eg_rs`` cannot pass the uploads, and a fill that waits on the event knows the copy
+            is free again.
+
+            Two uploads and not one: a record is 260 bytes, and a 260-byte stride is the layout of neither card
+            tensor. The staged buffer is one record stride - each 256-byte FP8 row then its f32 scale - so
+            ``Op::Upload``, which moves one contiguous run, can only move the two halves apart: the ``J * T``
+            FP8 rows first, then their ``J * T`` scales, which is exactly ``eg_table`` then ``eg_rs``.
+            """
+            table, rs = self.engram_stage[s, layer]
+            rows = J * T
+            fp8 = ENGRAM_FP8 * rows
+            stride = engram_stride(rows * ENGRAM_RECORD)
+            src = self.engram_stage_host[s, layer].ctypes.data
+            native.upload((table, 0, 0), (src, _R_ENGRAM, stride), (fp8, 0, 0))
+            native.upload((rs, 0, 0), (src + fp8, _R_ENGRAM, stride), (4 * rows, 0, 0))
+            launch(op)
+            # after both uploads, so the event says the pinned copy's bytes are on the card
+            native.record(self.engram_stage_event[s, layer])
+
         def reduce(partial: int) -> None:
             count = self.d.hidden * T
             if self.d.gathered(T):
@@ -1466,7 +1497,7 @@ class DeepSeekV41Gaudi:
             ratio = self.cfg.compress_ratios[layer]
             if "eg" in ops:
                 if "eg_gather" in ops:
-                    launch(ops["eg_gather"])
+                    upload_engram(layer, ops["eg_gather"])
                     if ccl:
                         native.allreduce(self.io["eg_emb"], 256 * J * T)
                 launch(ops["eg"])
@@ -1574,12 +1605,11 @@ class DeepSeekV41Gaudi:
                     "draft": (off["dsp_bidx"], off["dsp_lslots"], off["dsp_anchor"])
                     if "dsp_bidx" in off
                     else None,
+                    # every shape with Engram layers hashes its ids on the host (no shape hashes on the card)
                     "engram_ids": [
                         (off[f"eg.{layer}"], cfg.engram_layer_ids.index(layer))
                         for layer in self.engram_layers
-                    ]
-                    if not self.hashed(s)
-                    else [],
+                    ],
                     "ix_slots": s.ix_slots,
                     "nbytes": tb.nbytes,
                     "zero": [(int(a), int(b)) for a, b in tb.zero],
@@ -1616,16 +1646,6 @@ class DeepSeekV41Gaudi:
                         ]
                         for r in (1, 2)
                     ),
-                    "engram": [
-                        (
-                            off[f"eg_xh.{layer}"],
-                            off[f"eg_xl.{layer}"],
-                            cfg.engram_layer_ids.index(layer),
-                        )
-                        for layer in self.engram_layers
-                    ]
-                    if self.engram_layers and self.hashed(s)
-                    else [],
                 }
             )
         return native

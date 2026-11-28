@@ -246,7 +246,6 @@ impl Ds41Fill {
             cmp_blocks: item::<(usize, usize)>(layout, "cmp_blocks")?.into(),
             ix: item::<(Vec<usize>, Vec<usize>)>(layout, "ix")?.into(),
             ix_owner: item::<(Vec<Vec<usize>>, Vec<Vec<usize>>)>(layout, "ix_owner")?.into(),
-            engram: item(layout, "engram")?,
         };
         let layers = self.model.layer_rows.len();
         if tables.rows.len() != layers || tables.lat.len() != layers {
@@ -327,6 +326,7 @@ impl Ds41Fill {
             .as_slice_mut()
             .map_err(|_| PyValueError::new_err("host must be a contiguous uint8 array"))?;
         let model = &self.model;
+        // no Engram staging here: the native executor that uploads it fills it (`Ds41Executor`)
         let counts = py
             .detach(|| {
                 ds41::fill(
@@ -339,6 +339,7 @@ impl Ds41Fill {
                     with_tokens,
                     floor,
                     cs_all,
+                    None,
                 )
             })
             .map_err(PyValueError::new_err)?;
@@ -403,7 +404,8 @@ impl Ds41Fill {
             .as_slice_mut()
             .map_err(|_| PyValueError::new_err("host must be a contiguous uint8 array"))?;
         let model = &self.model;
-        py.detach(|| ds41::fill_tokens(model, tables, host, &rows, n, tokens))
+        // no Engram staging here: the native executor that uploads it fills it (`Ds41Executor`)
+        py.detach(|| ds41::fill_tokens(model, tables, host, &rows, n, tokens, None))
             .map_err(PyValueError::new_err)
     }
 

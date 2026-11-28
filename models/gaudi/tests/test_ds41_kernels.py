@@ -503,6 +503,12 @@ def test_router_sqrt_softplus(device, recipes):
 
 
 def test_engram_gather_and_gate(device, recipes):
+    """The gather on the step's staging buffer against the pre-change kernel's ``idx - row0`` semantics.
+
+    The reference below is the old computation, unchanged: ``want[t, j]`` is the table row ``idx[j, t] -
+    row0`` when that row is inside this rank's shard and zeros when it is not. The staging buffer holds
+    exactly those rows, at ``t * J + j`` (what the host fill of PLAN.md step 3 writes), so the new kernel's
+    ``r = t * J + j`` must reproduce the old output bit for bit rather than a new expectation."""
     from resin_models_gaudi.deepseek_v41.weights import OCP, inc_values, mx8_rows
     from resin_models_gaudi.synapse.graph import Graph
     from resin_models_gaudi.synapse.runtime import F8, F32, I32
@@ -514,17 +520,27 @@ def test_engram_gather_and_gate(device, recipes):
     rscale = rng.integers(120, 124, (R, 8), dtype=np.uint8)
     conv = mx8_rows(raw, rscale, tau=False)
     idx = rng.integers(row0 - 500, row0 + R + 500, (T, J)).astype(np.int32)
+    # the reference the old kernel computed: this rank's rows of the lookup, zeros outside its shard
+    want = np.zeros((T, J, 256))
+    local = idx - row0
+    have = (local >= 0) & (local < R)
+    assert have.any() and not have.all(), "the shard guard must be exercised"
+    # the host fill of step 3 (t outer, j inner): this rank's row where the id is in its shard, else zeros
+    staged_bytes = np.zeros((J * T, 256), np.uint8)
+    staged_rs = np.zeros((J * T,), np.float32)
+    ts, js = np.nonzero(have)
+    staged_bytes[ts * J + js] = conv.bytes[local[ts, js]]
+    staged_rs[ts * J + js] = conv.row_scales[local[ts, js]]
     X = rng.standard_normal((T, 4 * H)).astype(np.float32)
     kv = rng.standard_normal((T, 5 * H)).astype(np.float32)
     w = rng.uniform(0.5, 1.5, 4 * H).astype(np.float32)
     g = Graph(device, "t_ds41_engram")
     emb = g.input("emb", (256 * J, T), F32)
-    table, rs, ix = (
-        g.input("table", (256, R), F8),
-        g.input("rs", (R,), F32),
-        g.input("idx", (J, T), I32),
+    table, rs = (
+        g.input("table", (256, J * T), F8),
+        g.input("rs", (J * T,), F32),
     )
-    g.node("rg_eg_gather_f32", [table, rs, ix], [emb], struct.pack("i", row0))
+    g.node("rg_eg_gather_f32", [table, rs], [emb])
     Xt, kvt, wt = (
         g.input("X", (4 * H, T), F32),
         g.input("kv", (5 * H, T), F32),
@@ -538,9 +554,8 @@ def test_engram_gather_and_gate(device, recipes):
     )  # fmt: skip
     out = Run(device, recipes, g)(
         {
-            "table": conv.bytes,
-            "rs": conv.row_scales,
-            "idx": idx,
+            "table": staged_bytes,
+            "rs": staged_rs,
             "X": X,
             "kv": kv,
             "w": w,
@@ -557,9 +572,6 @@ def test_engram_gather_and_gate(device, recipes):
         )
         == conv.inexact
     )
-    want = np.zeros((T, J, 256))
-    local = idx - row0
-    have = (local >= 0) & (local < R)
     want[have] = rows[local[have]]
     np.testing.assert_array_equal(
         out["emb"].reshape(T, J, 256), want.astype(np.float32)
@@ -943,69 +955,6 @@ def test_paged_experts_match_slots(device, recipes):
     err = np.linalg.norm(outs[1] - outs[0]) / np.linalg.norm(outs[0])
     assert np.linalg.norm(outs[0]) > 0
     assert err < 1e-5, f"paged vs slots {err:.2e}"
-
-
-def test_engram_hash_on_device(device, recipes):
-    """eg_hash: the newest token's product from a table, XOR the older tokens' (from the host), 64-bit mod each
-    lane's prime, plus its row offset; equal to EngramHash for the checkpoint's sizes."""
-    from resin.models.deepseek_v41.engram import EngramHash, next_prime
-    from resin_models_gaudi.deepseek_v41.weights import engram_hash_tables, split64
-    from resin_models_gaudi.synapse.graph import Graph
-    from resin_models_gaudi.synapse.runtime import I32
-
-    rng = np.random.default_rng(3)
-    layers, n, heads, V, vocab = 2, 4, 8, 129280, 99092
-    primes, seen = np.empty((layers, n - 1, heads), np.int64), set()
-    for k in range(layers):
-        for g in range(n - 1):
-            cur = 16_000_000 - 1
-            for h in range(heads):
-                cur = next_prime(cur, seen)
-                seen.add(cur)
-                primes[k, g, h] = cur
-    flat = primes.reshape(layers, -1)
-    offsets = np.concatenate(
-        [np.zeros((layers, 1), np.int64), np.cumsum(flat, 1)[:, :-1]], 1
-    )
-    bound = (np.iinfo(np.int64).max // vocab) // 2
-    mult = np.stack(
-        [rng.integers(0, bound, n, dtype=np.int64) * 2 + 1 for _ in range(layers)]
-    )
-    token_map = rng.integers(0, vocab, V).astype(np.int64)
-    eh = EngramHash(token_map, int(token_map[2]), mult, primes, offsets)
-    T = 200
-    tok = rng.integers(0, V, T).astype(np.int32)
-    older = token_map[rng.integers(0, V, (T, n - 1))]
-    older[:7, 2] = eh.pad_id  # positions near the start: blocked tokens are the pad
-    older[:3, 1] = eh.pad_id
-    windows = np.concatenate([token_map[tok][:, None], older], 1)
-    want = eh.hash(windows)
-    xor = eh.older(older)
-    for k in range(layers):
-        g = Graph(device, "t_eg_hash")
-        g.node(
-            "rg_eg_hash_f32",
-            [g.input("tok", (T,), I32), g.input("a0", (2, V), I32), g.input("xh", (64, T), I32),
-             g.input("xl", (64, T), I32), g.input("hp", (64, 4), I32)],
-            [g.input("rows", (24, T), I32)],
-        )  # fmt: skip
-        tables = engram_hash_tables(eh, k)
-        lanes = np.zeros((T, 64), np.int64)
-        lanes[:, :24] = xor[:, k].repeat(heads, 1)
-        x = split64(lanes)
-        got = Run(device, recipes, g)(
-            {
-                "tok": tok,
-                "a0": tables["eg_a0"],
-                "xh": x[..., 0],
-                "xl": x[..., 1],
-                "hp": tables["eg_hp"],
-            },
-            ["rows"],
-        )["rows"]
-        g.destroy()
-        bad = np.argwhere(got != want[:, k])
-        assert not len(bad), (k, bad[:5], got[tuple(bad[0])], want[:, k][tuple(bad[0])])
 
 
 @pytest.mark.parametrize("D, hpt", [(512, 8), (128, 32)])

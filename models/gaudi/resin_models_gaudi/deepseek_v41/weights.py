@@ -426,30 +426,6 @@ def prepare_engram(src: Safetensors, layer: int) -> dict[str, np.ndarray]:
     return out
 
 
-def split64(x: np.ndarray) -> np.ndarray:
-    """(..., 2) i32: the high and low 32 bits of non-negative int64 values."""
-    u = np.asarray(x, np.int64).view(np.uint64)
-    return (
-        np.stack([u >> np.uint64(32), u & np.uint64(0xFFFFFFFF)], -1)
-        .astype(np.uint32)
-        .view(np.int32)
-    )
-
-
-def engram_hash_tables(h, k: int) -> dict[str, np.ndarray]:
-    """``eg_hash``'s tables of Engram layer ``k`` (its index in engram_layer_ids) from an ``EngramHash``:
-    ``eg_a0`` (V, 2) i32 every raw token's product with the first multiplier as (hi, lo), and ``eg_hp`` (4, 64)
-    i32 per lane l = 8 g + head: p, row offset, 2^32 mod p, f32 bits of 1 / p (lanes past 24 repeat lane 0)."""
-    primes, offsets = h.primes[k].reshape(-1), h.offsets[k].reshape(-1)
-    lanes = np.where(np.arange(64) < len(primes), np.arange(64), 0)
-    p, off = primes[lanes], offsets[lanes]
-    if p.max() >= 1 << 31 or off.max() >= 1 << 31:
-        raise ValueError("Engram primes and row offsets must fit in 31 bits")
-    inv = (1.0 / p.astype(np.float64)).astype(np.float32).view(np.int32)
-    hp = np.stack([p, off, (1 << 32) % p, inv]).astype(np.int32)
-    return {"eg_a0": split64(h.newest()[k]), "eg_hp": hp}
-
-
 def engram_rows(src: Safetensors, layer: int, rows: np.ndarray) -> np.ndarray:
     """Rows of an Engram table, dequantized (n, 256) f32, read one by one (a host lookup for development)."""
     name = f"layers.{layer}.engram.embed"

@@ -321,9 +321,11 @@ static bool geom_xq(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank)
 static bool geom_gx_mask(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
     is[0] = sz(p, true, 0, 0) / 256; is[1] = sz(p, true, 0, 1); *rank = 2; return true;
 }
-// eg_gather: one hashed row of one token per member
+// eg_gather: one staged row of one column per member, the split from the output eg_emb (256 J, T):
+// J = dim 0 / 256, T = dim 1. (The input tensors are table (256, J*T) and rs (J*T,), which give the
+// product J*T but not its factors, so the output, which has both axes, is what the space comes from.)
 static bool geom_eg_gather(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {
-    is[0] = sz(p, false, 2, 0); is[1] = sz(p, false, 2, 1); *rank = 2; return true;
+    is[0] = sz(p, true, 0, 0) / 256; is[1] = sz(p, true, 0, 1); *rank = 2; return true;
 }
 // eg_gate_g: one stream (of 4) of one token per member
 static bool geom_streams(const HabanaKernelParams* p, uint64_t is[5], uint32_t* rank) {

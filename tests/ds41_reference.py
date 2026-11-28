@@ -41,7 +41,7 @@ from resin_models_gaudi.deepseek_v41.model import (
     _Tables,
 )
 from resin_models_gaudi.deepseek_v41.rope import cs_table
-from resin_models_gaudi.deepseek_v41.weights import engram_rows, split64
+from resin_models_gaudi.deepseek_v41.weights import engram_rows
 
 _NONE = np.zeros(0, np.int64)
 logger = logging.getLogger("wright")
@@ -258,13 +258,7 @@ class Reference(_Model):
         s, v = tb.shape, tb.v[k]
         if tokens is not None:
             v["tok"][:n] = tokens
-        if self.engram_layers and self.hashed(s):
-            xor = self._engram_older(rows, s.T, tokens)
-            for layer in self.engram_layers:
-                e = self.cfg.engram_layer_ids.index(layer)
-                v[f"eg_xh.{layer}"][:, :J] = xor[:, e, :, 0]
-                v[f"eg_xl.{layer}"][:, :J] = xor[:, e, :, 1]
-        elif self.engram_layers:
+        if self.engram_layers:
             ids = self._engram_ids(rows, tokens, s.T)
             for layer in self.engram_layers:
                 e = self.cfg.engram_layer_ids.index(layer)
@@ -574,30 +568,6 @@ class Reference(_Model):
             np.where(blocked[cols], h.pad_id, h.token_map[windows[cols]])
         )
         return out
-
-    def _engram_older(self, rows: Sequence[Row], T: int, tokens=None) -> np.ndarray:
-        """(T, Engram layers, J, 2) i32: per decode column and lane 8 (n - 2) + head, the XOR of the products of
-        the n - 1 tokens before the column's (``Row.before``, then the row's earlier columns of the step:
-        ``tokens``, needed when a row has more than one column), as (hi, lo); ``eg_hash`` adds the column's
-        own."""
-        h = self._engram_hash()
-        n = self.cfg.engram_max_ngram_size
-        older = np.full((T, n - 1), h.pad_id, np.int64)
-        for r in rows:
-            if r.real != 1 and tokens is None:
-                raise ValueError(
-                    "a step with several columns per row needs its tokens on the host"
-                )
-            seen = np.asarray(r.before, np.int64)
-            for j in range(r.real):
-                if j:
-                    assert tokens is not None
-                    seen = np.append(seen, tokens[r.column + j - 1])
-                before = seen[::-1][: n - 1]  # newest first
-                older[r.column + j, : len(before)] = h.token_map[before]
-        xor = h.older(older)  # (T, layers, n - 1)
-        heads = self.cfg.engram_n_heads
-        return split64(np.repeat(xor, heads, axis=2))
 
 
 class ReferenceModel(Reference, DeepSeekV41Gaudi):

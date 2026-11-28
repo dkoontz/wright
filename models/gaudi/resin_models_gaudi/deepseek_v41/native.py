@@ -29,10 +29,13 @@ from resin_models_gaudi.deepseek_v41.model import (
     _SAMPLED_BYTES,
     DECODE_BUCKETS,
     DSPARK_ROWS,
+    ENGRAM_RECORD,
     PREFILL_BUCKETS,
     TMAX,
+    J,
     Shape,
     bucket,
+    engram_stride,
 )
 from resin_models_gaudi.glm5_3_flash.weights import NS
 from resin_models_gaudi.synapse import runtime
@@ -48,7 +51,6 @@ def build_executor(runner):
     """The native executor of ``runner`` (a ``DeepSeekV41GaudiRunner`` with its cache attached): it runs every
     step."""
     from resin._resin import Ds41Executor, GaudiProgram
-
     m = runner.model
     E, dev = Ds41Executor, m.device
     stride = _round(max(tb.nbytes for tb in m.tables.values()))
@@ -57,6 +59,7 @@ def build_executor(runner):
     staging = dev.host_buffer(2 * sstride, np.uint8)
     sample = dev.host_buffer(_SAMPLE_TABLE, np.uint8)
     host_events, stage_events = m._host_event, m._stage_event
+    engram = _engram_args(m)
     # DSpark: each draft step's program and bucket, the pinned buffer its drafts come back to, and its event
     draft, draft_shapes = None, {}
     if m.stages and runner.speculative_tokens:
@@ -192,7 +195,46 @@ def build_executor(runner):
         draft=draft,
         scoring=scoring,
         vision=vision,
+        engram=engram,
     )
+
+
+def _engram_args(m) -> dict | None:
+    """The Engram staging every shape with Engram layers owns, for ``Ds41Executor``: per (columns, prefill) one
+    dict per Engram layer, in the step program's layer order (``Tables.engram_ids``'s) - the checkpoint layer's
+    rank shard (``EngramStore.array``), its ``(row0, rows)`` extent, the pinned double buffer the step program's
+    uploads read, and the event they record.
+
+    ``None`` when the model has no Engram layer (a text-only checkpoint). A missing store is an error and not a
+    silent zero: a step whose staging is zeros reads every rank's row as absent, and the sum over the ranks is
+    then no lookup at all.
+    """
+    if not (m.engram_layers and m.engram == "card"):
+        return None
+    staged = {}
+    for s in m.shapes:
+        layers = []
+        for layer in m.engram_layers:
+            store = m.engram_store.get(layer)
+            if store is None:
+                raise ValueError(
+                    f"Engram layer {layer} has no host store: `_load_table` did not run for it"
+                )
+            stride = engram_stride(J * s.T * ENGRAM_RECORD)
+            layers.append(
+                {
+                    "layer": layer,
+                    "store": store.array,
+                    "row0": store.row0,
+                    "rows": store.rows,
+                    "bytes": J * s.T * ENGRAM_RECORD,
+                    "host": m.engram_stage_host[s, layer],
+                    "stride": stride,
+                    "event": m.engram_stage_event[s, layer],
+                }
+            )
+        staged[s.T, s.prefill] = layers
+    return staged
 
 
 def _sampler(io, m, sample, s: Shape, R: int) -> None:

@@ -122,10 +122,8 @@ pub struct Tables {
     pub ix: [Vec<usize>; 2],
     /// per ratio, launch and owner of that ratio (in owner order)
     pub ix_owner: [Vec<Vec<usize>>; 2],
-    /// per Engram layer of a step that hashes on the device: (hi table, lo table, its index among the
-    /// checkpoint's Engram layers)
-    pub engram: Vec<(usize, usize, usize)>,
-    /// per Engram layer of a step whose hash ids come from the host: (ids table, its Engram index)
+    /// per Engram layer: (its ids table, its index among the checkpoint's Engram layers). Every step with
+    /// Engram layers hashes its ids on the host, so its decode shapes carry these too.
     pub engram_ids: Vec<(usize, usize)>,
     /// a prefill shape with the dense compressed attention: per ratio its slots, and per owner its latent pages
     pub cslots: Option<[usize; 2]>,
@@ -267,7 +265,8 @@ fn rope(table: &[f32], position: i64) -> Result<&[f32], String> {
 /// `cs_all[r]` holds every position's rotation table for rope config r (positions x 128). Without `with_tokens`
 /// this is `_fill_positions` (all but the tokens and their Engram rows); with it, `_fill`. `tokens` (None: the
 /// device's) are the step's tokens, needed with them for rows of several columns. `floor`: no window reaches
-/// before that position (`_stage`'s floor, slot lane 6).
+/// before that position (`_stage`'s floor, slot lane 6). `stage` (`None`: no staging is filled): the pinned
+/// copies the uploading step's `eg_gather` reads, which the fill writes along with the tables.
 #[allow(clippy::too_many_arguments)]
 pub fn fill(
     model: &Model,
@@ -279,6 +278,7 @@ pub fn fill(
     with_tokens: bool,
     floor: Option<i64>,
     cs_all: [&[f32]; 2],
+    stage: Option<EngramStage<'_>>,
 ) -> Result<Counts, String> {
     rows.validate()?;
     let t = tables.t;
@@ -743,13 +743,19 @@ pub fn fill(
     }
 
     if with_tokens {
-        fill_tokens(model, tables, host, rows, n, tokens)?;
+        // the staging, when the caller hands one: the executor that uploads it fills it (`fill_tokens`)
+        fill_tokens(model, tables, host, rows, n, tokens, stage)?;
+    } else if stage.is_some() {
+        return Err("a staging fill needs the step's tokens".into());
     }
     Ok(counts)
 }
 
 /// `_fill_tokens`: the tables of a host copy that need the step's `n` tokens (None: the device copies the
 /// previous step's samples), the tokens and their Engram rows.
+///
+/// `stage` (None: no Engram staging buffer is filled) copies each Engram layer's rows of this step out of
+/// the rank's host shard into the pinned staging that `eg_gather` reads (`stage_engram`).
 pub fn fill_tokens(
     model: &Model,
     tables: &Tables,
@@ -757,73 +763,32 @@ pub fn fill_tokens(
     rows: &Rows<'_>,
     n: usize,
     tokens: Option<&[i64]>,
+    stage: Option<EngramStage<'_>>,
 ) -> Result<(), String> {
     rows.validate()?;
     let t = tables.t;
     if n == 0 || n > t {
         return Err(format!("{n} tokens for a step of {t} columns"));
     }
+    let stages = stage.is_some();
+    let has_ids = model
+        .engram
+        .as_ref()
+        .is_some_and(|_| !tables.engram_ids.is_empty());
+    if stages && !has_ids {
+        // A model with no Engram layer (or with fewer of them than the staging names) hashes nothing on the
+        // host, so it has nothing to stage: `Ds41Executor::fill_with` hands a staging only to a shape whose
+        // tables carry host ids, and this refuses the alternative rather than leaving a pinned copy that the
+        // step's upload would move stale rows from.
+        return Err("a step with Engram staging must hash its ids on the host".into());
+    }
     let mut w = words(host, tables.nbytes)?;
-    let r_count = rows.len();
     if let Some(tokens) = tokens {
         if tokens.len() < n {
             return Err(format!("{} tokens for {n} positions", tokens.len()));
         }
         for (c, &token) in tokens[..n].iter().enumerate() {
             w.set(tables.tok, c, token);
-        }
-    }
-    if let Some(engram) = &model.engram
-        && !tables.engram.is_empty()
-    {
-        let older_n = engram.n - 1;
-        let mut older = vec![engram.pad_id; t * older_n];
-        // an image column takes no part in an n-gram (the reference's engram mask): its slot holds the pad
-        let comp = |token: i64| {
-            if model.marker > 0 && token == model.marker {
-                Some(engram.pad_id)
-            } else {
-                usize::try_from(token)
-                    .ok()
-                    .and_then(|token| engram.token_map.get(token))
-                    .copied()
-            }
-        };
-        for k in 0..r_count {
-            let (column, real) = (rows.column[k] as usize, rows.real[k] as usize);
-            if real != 1 && tokens.is_none() {
-                return Err(
-                    "a step with several columns per row needs its tokens on the host".into(),
-                );
-            }
-            let mut seen: Vec<i64> = Rows::part(rows.before, rows.before_indptr, k).to_vec();
-            for j in 0..real {
-                if j > 0 {
-                    seen.push(tokens.expect("checked above")[column + j - 1]);
-                }
-                for (i, &token) in seen.iter().rev().take(older_n).enumerate() {
-                    let id = comp(token)
-                        .ok_or_else(|| format!("token {token} is outside the Engram map"))?;
-                    older[(column + j) * older_n + i] = id;
-                }
-            }
-        }
-        let width = older_n * engram.heads;
-        for &(hi, lo, e) in &tables.engram {
-            let multipliers = &engram.multipliers[e * engram.n..(e + 1) * engram.n];
-            for c in 0..t {
-                let mut acc = 0i64;
-                for i in 0..older_n {
-                    acc ^= older[c * older_n + i].wrapping_mul(multipliers[i + 1]);
-                    let bits = acc as u64;
-                    for head in 0..engram.heads {
-                        let lane = i * engram.heads + head;
-                        debug_assert!(lane < width);
-                        w.set(hi, c * 64 + lane, (bits >> 32) as u32 as i32 as i64);
-                        w.set(lo, c * 64 + lane, (bits & 0xFFFF_FFFF) as u32 as i32 as i64);
-                    }
-                }
-            }
         }
     }
     if let Some(engram) = &model.engram
@@ -843,8 +808,172 @@ pub fn fill_tokens(
                 }
             }
         }
+        if let Some(mut stage) = stage {
+            stage.fill(&ids, &tables.engram_ids, engram.layers, width, t)?;
+        }
     }
     media_table(model, tables, &mut w, rows)?;
+    Ok(())
+}
+
+/// The bytes of one Engram row record: 256 bias-7 FP8 bytes and the f32 row scale.
+pub const ENGRAM_RECORD: usize = 260;
+/// The FP8 bytes of one record: one row of the gather's `eg_table` `(256, J*T)`.
+pub const ENGRAM_FP8: usize = 256;
+
+/// The pinned staging buffers of one step's Engram layers, and the host shards they are filled from.
+///
+/// One entry per Engram layer, in `Tables.engram_ids` order (the checkpoint's Engram layer order). Each
+/// destination is `J * T * ENGRAM_RECORD` bytes in two contiguous regions (`stage_engram`), because
+/// `Op::Upload` moves one contiguous run and the card's two tensors are not interleaved: `engram_uploads` is
+/// the two runs, and they tile the destination exactly.
+pub struct EngramStage<'a> {
+    /// per Engram layer, in `engram_layer_ids` order: the rank's shard bytes
+    pub stores: Vec<&'a [u8]>,
+    /// per Engram layer: (row0, rows)
+    pub shards: Vec<(usize, usize)>,
+    /// per Engram layer: the pinned staging to fill, J * T * ENGRAM_RECORD bytes
+    pub dests: Vec<&'a mut [u8]>,
+}
+
+impl EngramStage<'_> {
+    /// Fill every layer's staging from this step's `ids` (the flat `engram_ids` layout: column `c`'s ids
+    /// of layer `e` at `(c * layers + e) * width + j`), reading `host`'s `t * width` ids per layer as the
+    /// staging's `t * J + j` rows. `width` is `J`, so no id is copied to a second place or moved.
+    ///
+    /// `host_ids` is `Tables.engram_ids`: one `(ids table, Engram layer index)` per Engram layer **this
+    /// step hashes on the host**, so it is the count the staging is checked against. Every step hashes there
+    /// now, so a step with Engram layers has all of them; a model built with fewer layers than the
+    /// checkpoint has (or none at all) has fewer, and staging those layers is refused here rather than
+    /// bound to a buffer nothing would fill.
+    fn fill(
+        &mut self,
+        ids: &[i64],
+        host_ids: &[(usize, usize)],
+        layers: usize,
+        width: usize,
+        t: usize,
+    ) -> Result<(), String> {
+        if self.stores.len() != self.shards.len() || self.stores.len() != self.dests.len() {
+            return Err(format!(
+                "{} Engram stores, {} shards and {} staging buffers",
+                self.stores.len(),
+                self.shards.len(),
+                self.dests.len()
+            ));
+        }
+        if self.stores.len() != host_ids.len() {
+            return Err(format!(
+                "{} Engram staging buffers for a step that hashes {} layers",
+                self.stores.len(),
+                host_ids.len()
+            ));
+        }
+        if width == 0 || t == 0 {
+            return Err("an Engram step stages no ids: its width or its columns are 0".into());
+        }
+        let want = t * width * ENGRAM_RECORD;
+        for (n, dest) in self.dests.iter().enumerate() {
+            if dest.len() != want {
+                return Err(format!(
+                    "Engram staging {n} holds {} bytes, not the step's {want}",
+                    dest.len()
+                ));
+            }
+        }
+        let spans: Vec<(usize, usize)> = self
+            .dests
+            .iter()
+            .map(|dest| (dest.as_ptr() as usize, dest.len()))
+            .collect();
+        overlapping(&spans)?;
+        let mut scratch = vec![0i64; t * width];
+        for (n, (&store, &(row0, rows))) in self.stores.iter().zip(&self.shards).enumerate() {
+            let e = host_ids[n].1;
+            for (c, chunk) in scratch.chunks_exact_mut(width).enumerate() {
+                let at = (c * layers + e) * width;
+                chunk.copy_from_slice(&ids[at..at + width]);
+            }
+            stage_engram(store, row0, rows, &scratch, self.dests[n])?;
+        }
+        Ok(())
+    }
+}
+
+/// Refuse a staging list in which two entries share bytes: the plan allows **one** table pair per layer, and
+/// two pairs that overlap let a layer read another layer's stale row. Two disjoint slices of one buffer are
+/// fine (`(at, len)` ranges that do not meet), so this compares ranges, not pointers.
+fn overlapping(spans: &[(usize, usize)]) -> Result<(), String> {
+    let mut spans = spans.to_vec();
+    spans.sort_unstable();
+    for pair in spans.windows(2) {
+        if pair[0].0 + pair[0].1 > pair[1].0 {
+            return Err("two Engram staging buffers overlap: one table pair per layer".into());
+        }
+    }
+    Ok(())
+}
+
+/// The two contiguous regions of one staging buffer of `rows` staged rows, as `(offset, bytes)` pairs: the FP8
+/// bytes of the gather's `eg_table` `(256, rows)` first, then its `eg_rs` `(rows,)` f32 row scales.
+///
+/// Two regions and not one 260-byte record stride, because `Op::Upload` moves one contiguous run
+/// (`rg_h2d_async` in `synapse/native/runtime.cpp`) and the card's two tensors are the two halves of the
+/// record: an interleaved staging would need a gather the op cannot express. The regions tile the buffer
+/// with no gap and no overlap, and their bytes are `rows * ENGRAM_RECORD` together.
+pub fn engram_uploads(rows: usize) -> [(usize, usize); 2] {
+    let table = rows * ENGRAM_FP8;
+    [(0, table), (table, rows * 4)]
+}
+
+/// Stage a step's Engram rows for `eg_gather`: `ids.len()` rows copied from the rank's host shard, zeros where
+/// an id falls outside it. Staged row `t * J + j` is column `t`'s head `j`, the kernel's index space: its 256
+/// FP8 bytes at `t * J + j` of the first region and its f32 scale at `t * J + j` of the second
+/// (`engram_uploads`).
+pub fn stage_engram(
+    store: &[u8],
+    row0: usize,
+    rows: usize,
+    ids: &[i64],
+    dest: &mut [u8],
+) -> Result<(), String> {
+    let n = ids.len();
+    if n * ENGRAM_RECORD != dest.len() {
+        return Err(format!(
+            "{n} Engram ids need {} bytes, not {}",
+            n * ENGRAM_RECORD,
+            dest.len()
+        ));
+    }
+    if store.len() != rows * ENGRAM_RECORD {
+        return Err(format!(
+            "an Engram shard of {rows} rows holds {} bytes, not {}",
+            store.len(),
+            rows * ENGRAM_RECORD
+        ));
+    }
+    let [(t0, tb), (s0, _)] = engram_uploads(n);
+    let (tables, scales) = dest.split_at_mut(s0);
+    debug_assert_eq!(tables.len(), t0 + tb);
+    for (k, &id) in ids.iter().enumerate() {
+        let table = &mut tables[k * ENGRAM_FP8..(k + 1) * ENGRAM_FP8];
+        let scale = &mut scales[k * 4..(k + 1) * 4];
+        let inside = usize::try_from(id)
+            .ok()
+            .filter(|&id| id >= row0 && id < row0 + rows);
+        match inside {
+            Some(id) => {
+                let at = (id - row0) * ENGRAM_RECORD;
+                table.copy_from_slice(&store[at..at + ENGRAM_FP8]);
+                scale.copy_from_slice(&store[at + ENGRAM_FP8..at + ENGRAM_RECORD]);
+            }
+            // outside this rank's eighth: zero, so the rank sum stays the full lookup
+            None => {
+                table.fill(0);
+                scale.fill(0);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1162,6 +1291,294 @@ mod tests {
     }
 
     #[test]
+    fn a_staged_record_is_the_fp8_row_then_its_scale() {
+        // the record stride the staging and the store share: 256 bias-7 bytes, then one f32 row scale
+        assert_eq!(ENGRAM_RECORD, 256 + 4);
+        assert_eq!(ENGRAM_FP8, 256);
+    }
+
+    #[test]
+    fn the_two_uploads_tile_the_staging_exactly() {
+        // the staged buffer is two contiguous regions and not one 260-byte stride, because an upload moves one
+        // contiguous run: `J * T` FP8 bytes of `eg_table` first, then `J * T` f32 scales of `eg_rs`
+        for rows in [0usize, 1, 3, 24, 24 * 64, 24 * 2048] {
+            let [(t0, tb), (s0, sb)] = engram_uploads(rows);
+            assert_eq!(t0, 0);
+            assert_eq!(tb, rows * ENGRAM_FP8);
+            assert_eq!(s0, tb, "no gap and no overlap after the table region");
+            assert_eq!(sb, rows * 4);
+            assert_eq!(tb + sb, rows * ENGRAM_RECORD, "the whole staging, and no more");
+        }
+        // the two card tensors are exactly those two runs
+        let rows = 24 * 64;
+        let [(_, tb), (_, sb)] = engram_uploads(rows);
+        assert_eq!(tb, 256 * 24 * 64);
+        assert_eq!(sb, 4 * 24 * 64);
+    }
+
+    fn engram_shard(rows: usize) -> Vec<u8> {
+        // a shard whose record `r` is 260 distinct bytes, so a copied record is recognizable and a
+        // zeroed one cannot be mistaken for it
+        (0..rows * ENGRAM_RECORD)
+            .map(|i| ((i / ENGRAM_RECORD * 7 + i % 251) % 255) as u8 + 1)
+            .collect()
+    }
+
+    fn record_of(store: &[u8], r: usize) -> &[u8] {
+        &store[r * ENGRAM_RECORD..(r + 1) * ENGRAM_RECORD]
+    }
+
+    /// Staged row `k` of `n` read back out of the two regions, as its store record is laid out.
+    fn staged_row(dest: &[u8], n: usize, k: usize) -> [u8; ENGRAM_RECORD] {
+        let [(t0, _), (s0, _)] = engram_uploads(n);
+        let mut record = [0u8; ENGRAM_RECORD];
+        record[..ENGRAM_FP8].copy_from_slice(&dest[t0 + k * ENGRAM_FP8..t0 + (k + 1) * ENGRAM_FP8]);
+        record[ENGRAM_FP8..].copy_from_slice(&dest[s0 + k * 4..s0 + k * 4 + 4]);
+        record
+    }
+
+    #[test]
+    fn an_in_shard_id_stages_its_store_record() {
+        let (row0, rows, ids) = (100usize, 8usize, [100i64, 107, 103]);
+        let store = engram_shard(rows);
+        let mut dest = vec![0xAAu8; ids.len() * ENGRAM_RECORD];
+        stage_engram(&store, row0, rows, &ids, &mut dest).unwrap();
+        assert_eq!(staged_row(&dest, ids.len(), 0), record_of(&store, 0));
+        assert_eq!(staged_row(&dest, ids.len(), 1), record_of(&store, 7));
+        assert_eq!(staged_row(&dest, ids.len(), 2), record_of(&store, 3));
+        // the staged order is the ids' own: row `k` of the staging is id `k`'s record
+        let [(t0, _), (s0, _)] = engram_uploads(ids.len());
+        for (k, &id) in ids.iter().enumerate() {
+            let want = record_of(&store, (id - row0 as i64) as usize);
+            let fp8 = &dest[t0 + k * ENGRAM_FP8..t0 + (k + 1) * ENGRAM_FP8];
+            assert_eq!(fp8, &want[..ENGRAM_FP8], "row {k} FP8 bytes");
+            assert_eq!(
+                &dest[s0 + k * 4..s0 + k * 4 + 4],
+                &want[ENGRAM_FP8..],
+                "row {k} scale"
+            );
+        }
+    }
+
+    #[test]
+    fn an_id_below_the_shard_stages_zeros() {
+        let store = engram_shard(4);
+        let mut dest = vec![0xAAu8; ENGRAM_RECORD];
+        stage_engram(&store, 100, 4, &[99], &mut dest).unwrap();
+        assert_eq!(dest, vec![0u8; ENGRAM_RECORD]);
+    }
+
+    #[test]
+    fn an_id_above_the_shard_stages_zeros() {
+        let store = engram_shard(4);
+        for id in [104i64, 105, 10_000] {
+            let mut dest = vec![0xAAu8; ENGRAM_RECORD];
+            stage_engram(&store, 100, 4, &[id], &mut dest).unwrap();
+            assert_eq!(dest, vec![0u8; ENGRAM_RECORD], "id {id}");
+        }
+    }
+
+    #[test]
+    fn a_negative_id_stages_zeros() {
+        let store = engram_shard(4);
+        let mut dest = vec![0xAAu8; 2 * ENGRAM_RECORD];
+        stage_engram(&store, 100, 4, &[-1, -1000], &mut dest).unwrap();
+        assert_eq!(dest, vec![0u8; 2 * ENGRAM_RECORD]);
+    }
+
+    #[test]
+    fn the_mixed_case_keeps_each_row_in_its_place() {
+        // a step that hits the shard, misses below and above it: every staged row is its own
+        let store = engram_shard(3);
+        let ids = [101i64, 0, 102, -5, 103, 200];
+        let mut dest = vec![0xAAu8; ids.len() * ENGRAM_RECORD];
+        stage_engram(&store, 100, 3, &ids, &mut dest).unwrap();
+        for (k, &id) in ids.iter().enumerate() {
+            let got = staged_row(&dest, ids.len(), k);
+            if (100..103).contains(&id) {
+                assert_eq!(got, *record_of(&store, (id - 100) as usize), "id {id}");
+            } else {
+                assert_eq!(got, [0u8; ENGRAM_RECORD], "id {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_length_mismatch_is_refused() {
+        let store = engram_shard(2);
+        let mut short = vec![0u8; ENGRAM_RECORD];
+        let error = stage_engram(&store, 0, 2, &[0, 1], &mut short).unwrap_err();
+        assert!(error.contains("Engram ids"), "{error}");
+        let mut long = vec![0u8; 3 * ENGRAM_RECORD];
+        assert!(stage_engram(&store, 0, 2, &[0], &mut long).is_err());
+    }
+
+    #[test]
+    fn a_store_that_does_not_match_its_extent_is_refused() {
+        let store = engram_shard(2);
+        let mut dest = vec![0u8; ENGRAM_RECORD];
+        // the stated row count is short of the bytes, and long of them
+        assert!(stage_engram(&store, 0, 1, &[0], &mut dest).is_err());
+        assert!(stage_engram(&store, 0, 3, &[0], &mut dest).is_err());
+        assert!(stage_engram(&[], 0, 1, &[0], &mut dest).is_err());
+    }
+
+    #[test]
+    fn the_stage_names_one_store_and_one_dest_per_layer() {
+        let store = engram_shard(4);
+        let mut a = vec![0u8; 4 * ENGRAM_RECORD];
+        let mut b = vec![0u8; 4 * ENGRAM_RECORD];
+        // the flat `engram_ids` layout: column c's ids of layer e at `(c * layers + e) * width + j`. Layer 0
+        // stages rows 0..4 of the shard and layer 1 stages 2, 3, 0, 1, so each layer's own ids reach its own
+        // staging, in the `t * J + j` order, and no id is recomputed or shared between the layers.
+        let ids = [100i64, 101, 102, 103, 102, 103, 100, 101];
+        let mut ok = EngramStage {
+            stores: vec![&store, &store],
+            shards: vec![(100, 4), (100, 4)],
+            dests: vec![&mut a, &mut b],
+        };
+        assert!(ok.fill(&ids, &[(0, 0), (0, 1)], 2, 2, 2).is_ok());
+        for (k, want) in [0usize, 1, 2, 3].into_iter().enumerate() {
+            assert_eq!(
+                staged_row(&a, 4, k),
+                *record_of(&store, want),
+                "layer 0 row {k}"
+            );
+        }
+        for (k, want) in [2usize, 3, 0, 1].into_iter().enumerate() {
+            assert_eq!(
+                staged_row(&b, 4, k),
+                *record_of(&store, want),
+                "layer 1 row {k}"
+            );
+        }
+        let (mut a2, mut b2) = (vec![0u8; 4 * ENGRAM_RECORD], vec![0u8; 4 * ENGRAM_RECORD]);
+        // one store, two shard extents
+        let mut counts: EngramStage = EngramStage {
+            stores: vec![&store],
+            shards: vec![],
+            dests: vec![&mut b2],
+        };
+        let error = counts.fill(&[0i64; 4], &[(0, 0)], 2, 2, 2).unwrap_err();
+        assert!(error.contains("Engram stores"), "{error}");
+        drop(counts);
+        // every dest, but a step that hashes one layer
+        let mut extra: EngramStage = EngramStage {
+            stores: vec![&store, &store],
+            shards: vec![(0, 4), (0, 4)],
+            dests: vec![&mut a2, &mut b2],
+        };
+        let error = extra.fill(&[0i64; 4], &[(0, 0)], 2, 2, 2).unwrap_err();
+        assert!(error.contains("hashes 1 layers"), "{error}");
+        // a dest of the wrong size
+        let mut small = vec![0u8; ENGRAM_RECORD];
+        let mut short: EngramStage = EngramStage {
+            stores: vec![&store],
+            shards: vec![(0, 4)],
+            dests: vec![&mut small],
+        };
+        let error = short.fill(&[0i64; 4], &[(0, 0)], 2, 2, 2).unwrap_err();
+        assert!(error.contains("staging 0 holds"), "{error}");
+    }
+
+    #[test]
+    fn a_step_without_host_ids_stages_nothing() {
+        // a model with no Engram layer has no `engram_ids` table, so it has no ids to stage: handing it
+        // staging is a wiring bug, and it is refused before anything is written
+        let engram = Engram {
+            token_map: vec![0, 1],
+            pad_id: 0,
+            multipliers: vec![1; 2],
+            n: 2,
+            heads: 1,
+            layers: 1,
+            primes: vec![3],
+            offsets: vec![0],
+        };
+        let model = Model {
+            heads: 8,
+            index_heads: 32,
+            sliding_window: 128,
+            layer_rows: vec![],
+            owners: vec![],
+            pending: vec![],
+            pages: 1,
+            kmax: 4096,
+            kc: 0,
+            candidate: None,
+            engram: Some(engram),
+            radix_min: 20480,
+            prefilter_blocks: 0,
+            prefilter_min: 0,
+            dense_keys: 0,
+            marker: 0,
+            media: Vec::new(),
+        };
+        let tables = Tables {
+            t: 1,
+            nbytes: 1024,
+            ..Tables::default()
+        };
+        let one = [0i64];
+        let rows = Rows {
+            column: &one,
+            pos0: &one,
+            real: &[1],
+            window_first: &one,
+            window_indptr: &[0, 0],
+            window: &[],
+            window_ids: &[],
+            history_indptr: &[0, 0],
+            history: &[],
+            before_indptr: &[0, 0],
+            before: &[],
+        };
+        let mut host = vec![0u8; 1024];
+        assert!(fill_tokens(&model, &tables, &mut host, &rows, 1, Some(&one), None).is_ok());
+        let empty = EngramStage {
+            stores: vec![],
+            shards: vec![],
+            dests: vec![],
+        };
+        let error = fill_tokens(
+            &model,
+            &tables,
+            &mut host,
+            &rows,
+            1,
+            Some(&one),
+            Some(empty),
+        )
+        .unwrap_err();
+        assert!(error.contains("hash its ids on the host"), "{error}");
+        // and a staging whose ids are empty is refused by the width guard, not by the record copy
+        let mut no_ids = [0u8; 256];
+        let mut staging = EngramStage {
+            stores: vec![],
+            shards: vec![],
+            dests: vec![&mut no_ids],
+        };
+        assert!(staging.fill(&[], &[], 0, 0, 1).is_err());
+    }
+
+    #[test]
+    fn one_table_pair_per_layer_means_no_overlap() {
+        // the same destination listed twice, at its exact range and at a range inside it
+        assert!(overlapping(&[(0x1000, 1040), (0x1000, 1040)]).is_err());
+        assert!(overlapping(&[(0x1000, 1040), (0x1100, 1040)]).is_err());
+        assert!(overlapping(&[(0x1100, 1040), (0x1000, 1040)]).is_err());
+        // disjoint, in either order: two staging buffers, or two disjoint slices of one larger one
+        assert!(overlapping(&[(0x1000, 1040), (0x1410, 1040)]).is_ok());
+        assert!(overlapping(&[(0x2000, 1040), (0x1000, 1040), (0x1410, 1040)]).is_ok());
+        // a buffer that ends exactly where the next begins does not overlap it
+        assert!(overlapping(&[(0x1000, 260), (0x1104, 260)]).is_ok());
+        // three entries, and only the second and third meet
+        assert!(overlapping(&[(0x0, 260), (0x1104, 260), (0x1200, 260)]).is_err());
+        assert!(overlapping(&[(0x0, 260)]).is_ok());
+        assert!(overlapping(&[]).is_ok());
+    }
+
+    #[test]
     fn rows_must_delimit_their_parts() {
         let one = [0i64];
         let indptr = [0i64, 1];
@@ -1241,6 +1658,7 @@ mod tests {
             true,
             None,
             [&cs, &cs],
+            None,
         );
         assert!(error.is_err());
     }
@@ -1373,6 +1791,7 @@ mod tests {
             true,
             None,
             [&cs, &cs],
+            None,
         )
         .unwrap();
         host
