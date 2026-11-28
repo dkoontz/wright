@@ -136,6 +136,23 @@ Either way the input is one fact per request: **this request's step wants aligne
 it exists already as `atomic_prefill_spans` (`engine.rs:287`), which is non-empty exactly when the
 prompt carries media spans; the plumbing only has to turn that into a scheduling fact.
 
+**Correction (2026-11-28), measured on the card before this shipped.** That sentence is wrong, and
+the paragraph above it about the input being available is the reason the first attempt did not work.
+`atomic_prefill_spans` is derived from a media object's `token_spans`, and `token_spans` does not
+mean "carries media". `resin/protocols.py:40` defines it as the ranges that "must remain intact in
+one prefill row when a model uses bidirectional attention within media", and says to "use an empty
+tuple for spans when all prompt positions may be split across prefill chunks". DeepSeek-V4.1 media
+reports exactly that empty tuple (`crates/resin-py/src/media_payload.rs:628`, `DeepSeekV41Media`),
+because its image tokens may be split. So the field the plan named is empty for every image request
+this model makes, and a rule built on it never fires: 2 x 1280 x 800 posted together still came back
+400 `the step's images need 1240 aligner rows` with the scheduler change in place.
+
+The implemented rule therefore reads a new, explicit fact instead: `Submission::carries_media`, set
+by the frontend from `media.is_some()` (`crates/resin-py/src/lib.rs`), which is the request's own
+statement that its step stages device rows. It costs one bool and no plumbing beyond what was
+already there. The story's phrase "this request's step wants aligner rows" is the fact; the spans
+were only ever one model's way of saying something narrower.
+
 ## Acceptance criteria
 
 Card criteria need a Typhon window. Nothing here is checked yet.

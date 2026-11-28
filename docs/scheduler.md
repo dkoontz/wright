@@ -75,13 +75,15 @@ rows of different priorities. It never mixes keys or phases. `batch_key=None`
 is a real cohort and differs from zero. Priorities are signed 32-bit integers;
 larger values are admitted first within the preferred phase.
 
-One cohort is not chosen by key. A request whose prompt carries media spans
-stages its images in one device buffer that a step holds one request of, so its
+One cohort is not chosen by key. A request that carries a media payload stages
+image rows in one device buffer that a step holds one request of, so its
 prefill step carries that request and no other row: it is a cohort of one,
 using a fresh slot if it must. Two such requests therefore run one after the
-other, and a text request never joins their step. This rule is
-model-agnostic — it keys off the request's media spans, which are non-empty
-exactly when the prompt carries media — and it applies to prefill only. It is
+other, and a text request never joins their step. The rule keys off the media
+payload itself, not off `atomic_prefill_spans`: that field says only that a
+media range must not be split across chunks, and a model whose image tokens may
+be split — DeepSeek-V4.1 among them — leaves it empty while still filling the
+region every step. The rule applies to prefill only. It is
 also the one place where a cohort may hold a single row while a slot is vacant,
 which a decode step never does.
 
@@ -99,7 +101,7 @@ requests for each selected row.
 Prefill and decode never share a plan. `BatchPlan.phase` is the explicit
 `BatchPhase.PREFILL` or `BatchPhase.DECODE` value for the complete batch. A
 one-token continuation prefill therefore remains unambiguously prefill. A
-prefill plan carries at most one request whose prompt has media spans; the
+prefill plan carries at most one request that carries media; the
 Engine rejects a prefill plan with more, so the rule above is a checked
 invariant rather than an assumption.
 

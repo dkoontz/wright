@@ -600,6 +600,37 @@ class TestNativePolicyIntegration:
         assert runner.plans[-1].sequence_ids.tolist() == [zero]
         assert runner.plans[-1].batch_key == 0
 
+    def test_media_and_text_prefills_never_share_a_step(self) -> None:
+        """Story 20 at the Python boundary: the media payload, not ``token_spans``,
+        is what claims a prefill step to itself.
+
+        DeepSeek-V4.1 media reports empty ``token_spans`` because its image
+        tokens may be split across prefill chunks. A rule that read the spans
+        instead of the payload would let every image request of that model share
+        a step, and this test would pass while the server kept refusing pairs of
+        requests whose images each fit.
+        """
+        class Media:
+            token_ids = (1, 2)
+            cache_key = (1, 2)
+            token_spans = ()
+
+        runner = RecordingRunner()
+        engine = Engine(runner, max_running_requests=4)
+        image = engine.submit(
+            media=Media(), sampling_params=SamplingParams(max_output_tokens=1)
+        )
+        text = engine.submit(
+            [9, 10], sampling_params=SamplingParams(max_output_tokens=1)
+        )
+
+        engine.step()
+        assert runner.plans[-1].sequence_ids.tolist() == [image]
+        assert runner.plans[-1].batch_key is None
+        engine.step()
+        assert runner.plans[-1].sequence_ids.tolist() == [text]
+        engine.close()
+
     def test_fresh_prefill_runs_before_the_decode_batch_resumes(self) -> None:
         runner = RecordingRunner()
         engine = Engine(runner, max_running_requests=2)

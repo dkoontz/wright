@@ -1771,6 +1771,10 @@ impl Engine {
             cache_key: cache_prompt,
             cacheable: true,
             atomic_prefill_spans,
+            // A media payload means the request stages image rows in the device
+            // region, whether or not its token ranges must survive one chunk
+            // intact (story 20).
+            carries_media: media.is_some(),
             payload: RequestPayload {
                 sampling_params,
                 media: media.map(Arc::new),

@@ -327,8 +327,8 @@ class DeepSeekV41GaudiRunner:
         The region is one buffer of `MAXLL` rows that a step's images stack into (`VisionTower.meta`),
         so the bound this check states is the sum over the step, never one request's rows. Both bounds
         now coincide: `crates/resin-core/src/scheduler.rs::cohort_identity` gives an item whose
-        `prefill_alone` answers true — a request with a non-empty `atomic_prefill_spans`, which is
-        exactly a prompt that carries media spans — a prefill cohort of exactly itself, and
+        `prefill_alone` answers true — a request whose submission carried a media payload — a prefill
+        cohort of exactly itself, and
         `build_plan` refuses a prefill plan that carries two such requests. `plan.media` for one
         request is that request's images, so the sum over the step is the sum over the request, and
         story 17's admission check (`crates/resin-recipe/src/media/deepseek.rs::check_align_rows`) is
@@ -336,6 +336,11 @@ class DeepSeekV41GaudiRunner:
         request at a time; that reasoning still holds as an assertion, because a request whose own
         images overflow the region is still refused (story 17), and this catches the case the scheduler
         rule should have prevented.
+
+        The scheduler keys off the media payload rather than off `atomic_prefill_spans`, which matters
+        for this model in particular: DeepSeek-V4.1 media reports empty `token_spans`, because its
+        image tokens may be split across prefill chunks, so the spans field would have said "text"
+        about every image request and this guard would have kept firing.
 
         Check a prefill step, and only a prefill step, because only a step that reaches an image's token
         span puts that image's rows in the region or reads them back. A decode step's one token sits

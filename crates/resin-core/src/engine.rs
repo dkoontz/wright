@@ -285,6 +285,13 @@ pub struct Submission<P> {
     pub cache_key: Option<Vec<u32>>,
     pub cacheable: bool,
     pub atomic_prefill_spans: Vec<(u32, u32)>,
+    /// Whether the prompt carries a media payload, independent of whether that
+    /// media's token ranges must survive one prefill row intact.
+    ///
+    /// A model that may split its image tokens across chunks leaves
+    /// `atomic_prefill_spans` empty, so the spans cannot say "this request
+    /// stages device rows". Story 20 needs that second fact on its own.
+    pub carries_media: bool,
     pub payload: P,
 }
 impl<P> Submission<P> {
@@ -302,6 +309,7 @@ impl<P> Submission<P> {
             cache_key: None,
             cacheable: true,
             atomic_prefill_spans: Vec::new(),
+            carries_media: false,
         }
     }
 }
@@ -365,6 +373,7 @@ struct Request<P> {
     prompt: Vec<u32>,
     cache_prompt: Option<Vec<u32>>,
     atomic_prefill_spans: Vec<(u32, u32)>,
+    carries_media: bool,
     resident_tokens: u32,
     generated: Vec<u32>,
     max_output_tokens: usize,
@@ -493,17 +502,18 @@ impl<P> Schedulable for Request<P> {
         self.turn_ordinal = turn;
     }
 
-    /// A prompt that carries media spans stages its images in one device buffer
-    /// that a step holds one request of (story 20), so its prefill step is its
-    /// own cohort. `atomic_prefill_spans` is non-empty exactly when the prompt
-    /// carries media spans (the frontend derives it from the media's
-    /// `token_spans`), whatever the model: the rule is model-agnostic.
+    /// A prompt that stages image rows in a device buffer that a step holds one
+    /// request of owns its prefill step (story 20). `carries_media` is that fact
+    /// itself. `atomic_prefill_spans` cannot stand in for it: it says only that
+    /// a media range must not be split across chunks, and a model whose image
+    /// tokens may be split — DeepSeek-V4.1 among them — leaves it empty while
+    /// still filling the region every step.
     ///
     /// The scheduler asks this only while it selects a prefill cohort, so
     /// decode keeps batching these rows normally: two 600-image conversations
     /// still decode in one step.
     fn prefill_alone(&self) -> bool {
-        !self.atomic_prefill_spans.is_empty()
+        self.carries_media
     }
 }
 
@@ -897,6 +907,7 @@ impl<P: Clone> EngineCore<P> {
             cache_key: cache_prompt,
             cacheable,
             atomic_prefill_spans,
+            carries_media,
             payload,
         } = input;
         if token_ids.is_empty() {
@@ -1041,6 +1052,7 @@ impl<P: Clone> EngineCore<P> {
             prompt: token_ids,
             cache_prompt,
             atomic_prefill_spans,
+            carries_media,
             resident_tokens,
             generated: Vec::new(),
             max_output_tokens,
@@ -2735,14 +2747,14 @@ fn build_plan<P: Clone>(
         ));
     }
     // Prefill cohorts hold one media-carrying request and no other row (story
-    // 20): the scheduler gives an item whose `atomic_prefill_spans` is non-empty
-    // a prefill cohort of one, and this makes that a checked plan invariant
-    // rather than an assumption. Decode is exempt on purpose, because a decode
-    // step may carry many such rows.
+    // 20): the scheduler gives a request that carries media a prefill cohort of
+    // one, and this makes that a checked plan invariant rather than an
+    // assumption. Decode is exempt on purpose, because a decode step may carry
+    // many such rows.
     if phase == Phase::Prefill
         && requests
             .iter()
-            .filter(|request| !request.atomic_prefill_spans.is_empty())
+            .filter(|request| request.carries_media)
             .count()
             > 1
     {
@@ -2881,6 +2893,7 @@ mod tests {
             prompt: prompt.to_vec(),
             cache_prompt: None,
             atomic_prefill_spans: Vec::new(),
+            carries_media: false,
             resident_tokens: if generated.is_empty() {
                 0
             } else {
