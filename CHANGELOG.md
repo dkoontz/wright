@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Fixed: two image requests in flight no longer refuse each other.** One step's aligner region holds
+  1024 rows and a step could carry several requests, so two requests whose images each fit were
+  refused together: 2 x 1280 x 800 came back 400 with "the step's images need 1240 aligner rows"
+  although either one alone was served. A prefill step now carries one media-carrying request's rows
+  and no other request's rows, so a step's row sum is one request's row sum and only the request's
+  own images can refuse it. The cost is image throughput under load: image prefills serialise, so a
+  queue of N large screenshots waits N tower passes instead of sharing one. Text is unaffected, because
+  text prefills still batch. A request whose own images overflow the region is still refused, with the
+  same message. Measured on 8 cards: two 1280 x 800 requests posted at once read 2/2 with each answer
+  tracking its own image, where they were two 400s; four read 4/4 in 9.2 s against 6.5 s for two, so
+  a request after the first costs about 2.7 s.
+- **Known gap: a text request answered beside an image request can come back garbled.** The image
+  answer is right and the text answer names the image's own content — with HTTP 200, so nothing
+  reports it. A text request held back 0.4 s behind an image request fails 12/12 trials; text alone
+  and text with text are clean. A decode step that carries a media row beside a text row is the
+  trigger, and that shape predates the change above; measuring it is what found it. No workaround is
+  safe short of not sending the two kinds together.
+
 - **`sweep.py --url` measures a server that already runs and starts none.** The sweep started its own
   server for each configuration, so it could not measure a deployment that carries settings the
   configurations do not: the DeepSeek-V4.1-Flash vision tower, a `--decode-share` value, or the draft

@@ -369,8 +369,8 @@ class DeepSeekV41GaudiRunner:
 
         Refuse before any device work, so a refused step launches nothing and changes nothing (story
         14, story 15), and name the two counts. A plain `ValueError` is a step refusal: the step gate
-        votes it across the ranks and the Engine restores the cohort. It should never fire after story
-        20; see goals/vision-tower/20-one-image-request-per-step.md.
+        votes it across the ranks and the Engine restores the cohort. It should never fire while the
+        scheduler gives a media-carrying request a prefill step of its own.
         """
         if plan is None or plan.phase == BatchPhase.DECODE:
             return
