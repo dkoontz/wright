@@ -155,17 +155,25 @@ server runs at the same time used to describe one of the two images, both with H
 before the
 [story 19](../goals/vision-tower/19-two-image-requests-in-one-step-answer-one-image.md) fix do
 that, and sending image requests 0.1 s apart was the workaround. The step's media table now names
-the step row that carries each image, so a row merges only its own image. That fix is in the source
-and green without a card; the card measurement of it is still open, so on a build older than it,
-send image requests one at a time if the answer must be right. [Story
-20](../goals/vision-tower/20-one-image-request-per-step.md) then gave each image request its own
+the step row that carries each image, so a row merges only its own image, and
+[story 20](../goals/vision-tower/20-one-image-request-per-step.md) gave each image request its own
 prefill step, so two image requests in flight no longer meet in one step at all, though they still
-decode together. Images inside one request, and images
+decode together. Measured on 8 cards: two and four concurrent image requests each answer from their
+own image, and a decode step carrying two image requests keeps its answers.
+Images inside one request, and images
 across the turns of one conversation, were never affected:
 [../goals/vision-tower/reports/step-batch-image-cross-talk.md](../goals/vision-tower/reports/step-batch-image-cross-talk.md)
 records what was measured and what was ruled out, and
 [the acceptance criteria](../goals/vision-tower/19-two-image-requests-in-one-step-answer-one-image.md#acceptance-criteria)
 record which checks have run.
+
+**An image request answered beside a text request is a known gap.** Image and text requests that are
+in flight together are both served, and the image answer is right, but the text answer can come back
+garbled and name the image's content, again with HTTP 200. Holding the text request back 0.4 s or
+1.0 s after an image request fails 12/12 trials either way; holding it back 3.0 s, past the point
+where the image request has finished, is clean 12/12. Sending the text after the image reply has
+finished is the only shape measured clean, until
+[story 21](../goals/vision-tower/21-text-row-beside-image-row-answers-with-the-image.md) closes it.
 
 ## Evidence
 

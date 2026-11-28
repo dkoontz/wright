@@ -3,11 +3,107 @@
 In-progress work on goals/vision-tower, newest first, each entry naming its author. Raw
 reports live in `reports/`. A synthesis entry collapses them when more than two pile up.
 
+## 2026-11-28 — Story 20 verified on 8 cards; story 21 opened (coordinator, card window)
+
+**Story 20's rule works on the card.** Two 1280 x 800 requests posted at once read 2/2 with each
+answer naming its own image, where the same tree with the rule disabled returns two 400 `the step's
+images need 1240 aligner rows`. Four read 4/4. `the step's images need` appears 0 times in the whole
+session log, so `_check_region` never fired — the behaviour a backstop should have.
+
+Deploy was `9f1eb78` on typhon's 8 cards (`~/inference/wright-vision/ds4.1`), ready after 35 min 17 s,
+352 recipes from the cache and 0 compiled. Full numbers, both the cost and the new gap, in
+`reports/image-step-serialisation-card.md`.
+
+### The first attempt did nothing, and the story's own pointer was the reason
+
+The first deploy of story 20 returned two 400s on the very burst the story names. The scheduler rule
+was right and never fired, because the signal it read was wrong. The story pointed at
+`atomic_prefill_spans` as "non-empty exactly when the prompt carries media spans". It is not: that
+field comes from a media object's `token_spans`, which `resin/protocols.py:40` defines as the ranges
+that must not be split across prefill chunks, and DeepSeek-V4.1 media returns an empty tuple there
+(`crates/resin-py/src/media_payload.rs:628`) because its image tokens may be split. So every image
+request this model makes looks like text to that field. `cargo test -p resin-core` stayed green
+throughout, because the tests set the field by hand.
+
+The fix is `Submission::carries_media`, set from `media.is_some()` in `crates/resin-py/src/lib.rs`, and
+`prefill_alone` answers that. The Rust tests now leave `atomic_prefill_spans` empty and set the new
+flag, which is what the model really sends, and
+`tests/test_scheduler.py::test_media_and_text_prefills_never_share_a_step` covers the Python boundary
+the Rust tests cannot see — that test fails on the first attempt's code. `git log` keeps both steps:
+`0bf98ad` is the scheduler rule, `9f1eb78` is the signal.
+
+### Story 21: a text row beside a media row answers with the image
+
+Story 20's third criterion asks what an app sees when an image request and a text request are in
+flight together. The image answer is right; **the text answer comes back garbled and names the
+image's own number**, with HTTP 200.
+
+| shape | corrupted |
+|---|---|
+| image + text, text held back 0.4 s | 12/12 |
+| image + text, text held back 1.0 s | 12/12 |
+| image + text, text held back 3.0 s | 0/12 |
+| same, with ~1800 filler words on the text prompt | 0/18 |
+| text alone | 0/8 |
+| text + text | 0/10 |
+| image + image, shared decode step | 0/12 |
+
+The log of a failing trial shows one shared two-row decode step and clean single-row steps after
+it. So the trigger is a text row decoding beside a media row, which is a decode shape, and story 20
+changed only prefill cohorting — a mixed decode step is what this server has always built. That is
+why twenty stories missed it: every earlier probe put the image and the text in the same request, so
+the row owned an image and compared cleanly.
+
+The mechanism is **not** settled, and the entry here must say so plainly, because I was wrong twice
+about it. The obvious reading was story 19's moved one row type over: a row that owns no media has no
+row word to compare, so it matches every image in the step by position. It does not survive the code.
+In a decode fill, `decode_pass` pushes each row's real step column and its one position past the
+prompt, so the span test `start < pos0 + real && start + span > pos0` is false for every decode row
+and nothing should be listed or merged — which is what `_check_region`'s docstring claims. And the
+filler row contradicts the positional reading outright: a long text prompt shares the same two-row
+decode step and is clean every time, while the short one fails every time. Both step shapes are the
+same; the text row's own token positions differ. Story 21 records both readings and makes a device
+witness of the blended columns its second criterion, because nothing short of reading the card
+settles it.
+
+What is ruled out, each by measurement: an overflow (`the step's images need`, 0 occurrences),
+story 17's ceiling having moved (`cases.py --status` 8/8), media rows colliding with media rows
+(0/12), the text prompt being answered badly alone (8/8 exact), and the step shape (see the filler
+row). Not yet done: the same probe on the pre-story-20 tree, which is story 21's first criterion and
+settles whether this is a regression or an old gap. It needs a rebuild, since `prefill_alone` lives
+in the extension — syncing the probe into a base tree with the current `.so` would still schedule
+like story 20.
+
+### State
+
+- Story 20: criteria 1, 2, 4 and 5 pass. Criterion 3 is marked superseded by 21, not failed-on-20's-
+  own-terms. Not merged; `dkoontz/story20-image-per-step`. Criterion 4 needed story 04 and story 07
+  re-run, and they were, on the same boot rather than a new one: `positions.py --size 672x672 --count
+  4` tracks every position at the size's own 6/8 baseline, and one image posted three times gives
+  launches +0, cache hits +8 and tower seconds +0.000. The align cache holds up under this story.
+- Story 21 opened, with `evidence/aligner-region-1125/mixed_step.py` as its probe, `text_pair.py` as
+  its text-only control and `story07_cache.py` as the repeat-image counter check. All three are new
+  files in this branch, and were also rsynced into the typhon dev tree so the probes that ran came
+  from reviewed source. `mixed_step.py` and `text_pair.py` grade the text answer by whole words, so a
+  garbled `171717` cannot pass as `71` — my first version graded by substring and reported a false
+  pass on the very trial that proved the defect.
+- The server is stopped and the cards are back to 768 MiB. The deploy tree is story 20's code at
+  `9f1eb78`, and its `.venv` is now Python 3.15.2 (the old 3.12 venv is `.venv.pre313.nov28`), from
+  the `requires-python` bump in `c5b5ec9`. `build_gaudi.sh --dev` exits 1 on typhon after installing
+  the extension: `normalize_stubs.py` cannot normalise a `pyo3` stub form it has never seen. Runtime
+  is unaffected — the `.pyi` is a type stub — but the deploy's `resin/_resin.pyi` is now the raw
+  generated one, and it should not be rsynced back to a checkout.
+- Two typhon hazards worth keeping: `sync-typhon.sh` excludes `.git/`, which matches a directory only,
+  and a git worktree's `.git` is a **file** — the script would have replaced the deploy's history with
+  a 70-byte pointer. And rsync into that tree has no `--delete`, so a deleted source file survives
+  there and still gets built.
+
 ## 2026-11-26 — One image request per prefill step (pi worker)
 
 **A prefill step carries one media-carrying request's rows and no other request's rows.** Two image
 requests in flight no longer refuse each other, so story 17's admission check is the only bound that
-can refuse a client. The card criteria are unrun and wait for a Typhon window.
+can refuse a client. The card criteria were unrun when this was written; the 2026-11-28 entry above
+records them, and the signal this entry names as the input was wrong — see there.
 
 - `Schedulable` gained `prefill_alone`, a defaulted method that answers `false`, so every other
   implementor keeps compiling. `Request::prefill_alone` answers

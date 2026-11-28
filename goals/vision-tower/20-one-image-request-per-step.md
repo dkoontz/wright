@@ -155,30 +155,60 @@ were only ever one model's way of saying something narrower.
 
 ## Acceptance criteria
 
-Card criteria need a Typhon window. Nothing here is checked yet.
+**Measured on 8 cards 2026-11-28** (`ds41-vision`, branch at `9f1eb78`). The numbers and the
+method: [reports/image-step-serialisation-card.md](reports/image-step-serialisation-card.md).
+Four criteria pass. The third does not, and belongs to
+[story 21](21-text-row-beside-image-row-answers-with-the-image.md).
 
-
-
-- [ ] Given two one-image requests in flight together with the fix, when each is posted so that one
+- [x] Given two one-image requests in flight together with the fix, when each is posted so that one
 
   arrives while the other is prefilling, then both return HTTP 200 and each answer tracks its own
   image: `evidence/aligner-region-1125/burst.py --count 2 --size 1280x800 --delay 0` reads 2/2,
-  where today it is a 400. The two sizes that matter are the one that trips the sum today
+  where today it is 400. The two sizes that matter are the one that trips the sum today
   (2 x 1280 x 800) and one well under it (2 x 100 x 100), so a pass cannot come from the sum
   never having been reached.
-- [ ] Given N concurrent 1280 x 800 requests, when they are posted at once, then every one that is
+
+  **PASS.** 2 x 1280 x 800 at `--delay 0` reads 2/2 in 6.5 s, each answer naming its own number,
+  where the same build with the rule disabled returns two 400 `the step's images need 1240 aligner
+  rows`. 2 x 100 x 100 reads 2/2 in 1.5 s. `the step's images need` appears 0 times in the whole
+  session log, so `_check_region` never fired — which is what a backstop should do.
+- [x] Given N concurrent 1280 x 800 requests, when they are posted at once, then every one that is
 
   served returns 200 with its own image, and none is refused. `burst.py --count 4 --size 1280x800 --delay 0` must not report a `400` and must not report a label swap. **Record the
   wall time** as well as the answers: this is the throughput cost above, measured for the first
   time, and the number belongs in the report either way.
+
+  **PASS.** 4/4, no 400, no swap, **9.2 s** wall against 6.5 s for two. A request after the first
+  costs about 2.7 s of wall time, which is the cost this story accepts: a queue of N large
+  screenshots waits N tower passes.
 - [ ] Given a text request in flight beside an image request, when both are posted together, then
 
   both are served and neither loses content. A step of text rows alone is unchanged, so a long
   text-only prefill must show no regression against its own baseline.
-- [ ] Given a decode step carrying several requests' image rows, when it runs, then it is untouched:
+
+  **SUPERSEDED by [story 21](21-text-row-beside-image-row-answers-with-the-image.md).** Both are
+  served with HTTP 200, and the image answer is always right, but the text answer is garbled and
+  names the image's own label: 12/12 when the text is held back 0.4 s, 3/14 when posted at the same
+  instant, 0/8 text-only and 0/10 text-plus-text. The text prefill itself shows no regression. The
+  defect is a text row decoding beside a media row, which story 20 does not touch — its rule is a
+  prefill rule — so it is a separate cause, not a half-done version of this one.
+- [x] Given a decode step carrying several requests' image rows, when it runs, then it is untouched:
 
   story 04 and story 07 re-run green on the card, and a two-request decode batch of image
   conversations keeps its answers.
+
+  **PASS, all three parts.** `burst.py --count 2 --size 100x100 --delay 0.1`, which overlaps two
+  requests into shared decode steps, reads 0/12 corrupted, and the log shows two-row `verify` steps
+  carrying media rows throughout. Story 04's shape re-ran through the sharper probe: `positions.py
+  --size 672x672 --count 4` (1024 rows, the ceiling), which varies one position's label at a time and
+  asks that position. Each of the four positions tracks its own label, 6/8 trials — the documented
+  baseline for 672 x 672 at n = 4 (`reports/aligner-region-cap.md`, "6/8 is that size's normal, not a
+  failure"), so every position arrives and none is another's. The two misses per position are misread
+  digits (`27` answered `35`), not another image's content. Story 07 re-ran: `story07_cache.py` posts
+  one image three times and reads the counters — **launches +0, cache hits +8, tower seconds
+  +0.000**, with the number answered `42` both times that asked it. The align cache is serving
+  repeats. The colour question in that probe came back truncated by its own 8-token budget, so it is
+  not evidence either way about content.
 - [x] Given a hardware-free test of the rule, when two image-carrying requests are ready at once,
 
   then they are not selected into one prefill cohort, and two text requests still are. Written
