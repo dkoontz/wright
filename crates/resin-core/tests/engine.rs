@@ -1308,15 +1308,21 @@ fn failure_after_next_enqueue_keeps_transferred_lease_quarantined() {
     }
 }
 
-/// One media-carrying submission per prefill step: two requests whose prompts
-/// carry media spans never share a prefill plan, so a step's aligner rows are
-/// one request's rows (story 20). Their decode rows still batch normally.
+/// One media-carrying submission per prefill step: a request whose prompt
+/// carries media never shares a prefill plan with another row, so a step's
+/// aligner rows are one request's rows (story 20). Their decode rows still batch
+/// normally.
+///
+/// The spans are left empty on purpose. DeepSeek-V4.1 media reports empty
+/// `token_spans` because its image tokens may be split across chunks, so a rule
+/// that read the spans would miss every image request this model makes.
 #[test]
 fn a_media_carrying_prefill_runs_in_a_plan_of_its_own() {
     let mut engine = engine(0, 8);
     let mut model = Model::default();
     let mut carrying = input(vec![1, 2, 3, 4], 2);
-    carrying.atomic_prefill_spans = vec![(1, 3)];
+    carrying.carries_media = true;
+    carrying.atomic_prefill_spans = Vec::new();
     let media = engine.submit(carrying).unwrap();
     let text = engine.submit(input(vec![5, 6, 7, 8], 2)).unwrap();
 
@@ -1379,9 +1385,11 @@ fn two_media_carrying_prefills_never_share_a_plan() {
     let mut engine = engine(0, 8);
     let mut model = Model::default();
     let mut first = input(vec![1, 2, 3, 4], 2);
-    first.atomic_prefill_spans = vec![(1, 3)];
+    first.carries_media = true;
+    first.atomic_prefill_spans = Vec::new();
     let mut second = input(vec![5, 6, 7, 8], 2);
-    second.atomic_prefill_spans = vec![(1, 3)];
+    second.carries_media = true;
+    second.atomic_prefill_spans = Vec::new();
     let left = engine.submit(first).unwrap();
     let right = engine.submit(second).unwrap();
 
