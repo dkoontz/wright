@@ -225,6 +225,15 @@ if ! uv run python -c "import resin._resin" >> "$LOG" 2>&1; then
   echo "error: the built extension does not import; tail of $LOG:" >&2
   tail -15 "$LOG" >&2; exit 1
 fi
+# maturin rewrites the tracked resin/_resin.pyi on every build, and what it emits depends on
+# the host Python. On typhon (3.15) it writes 73 `Incomplete` markers that
+# scripts/normalize_stubs.py cannot map, so that script aborts and the raw stub stays. The
+# committed stub went through the normalizer, so it is the better file, and nothing imports a
+# .pyi at runtime. Restore it, so the tree equals the commit and `ty` reads the real types.
+if ! git diff --quiet -- resin/_resin.pyi; then
+  git checkout -- resin/_resin.pyi
+  echo "restored the committed resin/_resin.pyi (maturin rewrote it; the extension is unaffected)"
+fi
 fi
 
 # Proof, after the rebuild, so a build step that wrote into the tree shows up here rather

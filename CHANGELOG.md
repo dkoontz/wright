@@ -15,8 +15,11 @@
   take 20 s either way, against a 20 minute weight load. `--report` prints the drift list and writes
   nothing. Measured drift on the deploy: 17 files changed, 1 file no commit holds. Gitignored state
   survives: `.venv/`, `.venv.pre313.nov28` (1.3 GB, not rebuildable), `target/` (7.3 GB) and
-  `resin/_resin.abi3.so`. Set the deploy `origin` to the fork once; the script sets it too. Tested
-  by `tests/test_sync_typhon_script.py`, 9 tests, no card.
+  `resin/_resin.abi3.so`. Set the deploy `origin` to the fork once; the script sets it too. The
+  script also restores the committed `resin/_resin.pyi` after the build, because `maturin` rewrites
+  it and `scripts/normalize_stubs.py` cannot handle what Python 3.15 makes it emit. That
+  normalizer gap is the reason `rust_build_and_types.py` exits 1 on typhon, and it is still open.
+  Tested by `tests/test_sync_typhon_script.py`, 9 tests, no card.
 
 - **Fixed: two image requests in flight no longer refuse each other.** One step's aligner region holds
   1024 rows and a step could carry several requests, so two requests whose images each fit were
