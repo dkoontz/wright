@@ -50,6 +50,13 @@ for `--device`, so we recommend it.
 | Mistral-Large-4 weights | 564 GiB |
 | DeepSeek-V4.1-Flash weights | 475 GiB |
 
+## Host memory
+
+DeepSeek-V4.1-Flash keeps its Engram tables in system RAM and not on the cards. Add 186 GiB to the host
+memory that the server needs: 23.25 GiB for each of its 8 rank processes. The bytes come from an
+anonymous `mmap`, so they are not pinned, and the kernel can swap them. Refer to
+[Card and host memory](../README.md#card-and-host-memory) in the README.
+
 ## Install
 
 ```bash

@@ -46,7 +46,9 @@
 
 <sub>Wright 0.3.0: <code>scripts/bench.py</code> with sampling, without the HTTP server. The decode values do not include
 prefill. Mistral-Large-4: Wright 0.2.0, English text with sampling, through the server. Read
-<a href="#performance">Performance</a>.</sub>
+<a href="#performance">Performance</a>. The DeepSeek-V4.1-Flash values come from before the change that
+keeps its Engram tables in system RAM, which turns overlap off; its decode cost is not measured yet
+(<a href="goals/engram-host-offload/PLAN.md">PLAN.md</a> step 6).</sub>
 
 [Introduction](#introduction) ·
 [Supported models](#supported-models) ·
@@ -384,9 +386,49 @@ and the model's default reasoning, which is Max. The last column shows the
 
 ### DeepSeek-V4.1-Flash
 
+#### Card and host memory
+
+The Engram tables are not on the cards. Each rank keeps its contiguous eighth of each of the two
+tables in system RAM, so one rank keeps 23.25 GiB and the 8 ranks keep 186.0 GiB. Each step makes one
+upload for each Engram layer, of only the rows that the step reads. That upload is two contiguous
+runs, the FP8 rows and then their scales, because the card keeps those two tensors apart. The
+23.25 GiB that each card no longer holds goes to the KV cache.
+
+On disk the two tables are 189 GiB of the 475 GiB checkpoint (264 bytes a row: 256 FP8 bytes and 8
+block-scale bytes). The store holds 260 bytes a row, because `engram_table` folds each row's block
+scales into one row scale. That is the 186.0 GiB. The source of both figures is the Numbers table of
+[`goals/engram-host-offload/PLAN.md`](goals/engram-host-offload/PLAN.md), and its step 7 has the
+arithmetic from the code's own constants.
+
+The KV cache gains 9122 slabs, and a sequence's history gains 11,676,160 tokens. The arithmetic is
+from the geometry in
+[`deepseek_v41/cache.py`](models/gaudi/resin_models_gaudi/deepseek_v41/cache.py), with the same
+estimates that the server logs (`capacity_for`, then `tokens_held` in
+[`serving.py`](deploy/serving.py) over the pool in
+[the unified paged cache](docs/cache-pool.md)):
+
+- A slab is 5248 rows of 512 bytes, and its WINDOW block holds 49,152 bytes of pending state. A slab
+  therefore costs 2,736,128 bytes, and 23.25 GiB of that size is 9122 slabs.
+- A slab holds either one WINDOW block of 128 tokens or 5 HISTORY blocks of 256 tokens. A sequence
+  keeps 18 slabs for its window, and the other slabs hold 1280 tokens each. A pool that is 9122 slabs
+  larger therefore holds `9122 x 1280 = 11,676,160` more tokens.
+- That estimate gives 13,178,880 tokens for 8598 slabs of the DSpark-3 build, which is exactly the
+  number that the 2026-11-15 run logged. With DSpark on, the 3 DSpark layers make a slab 5632 rows
+  and 2,932,736 bytes, so 23.25 GiB is 8511 slabs and 13,072,896 more tokens.
+
+A card's true figure is the `KV pool:` line that the server logs at startup. This estimate is for the
+23.25 GiB alone, and a real start also gives back 46.07 MiB to the new Engram staging buffers, which
+are allocated for every step shape. Less that memory, the gain is 9104 slabs and 11,653,120 tokens,
+and 8494 slabs and 13,046,784 tokens with DSpark on.
+
 #### Throughput
 
 These results are from 2026-11-15, on 8 cards, with no drafts and with DSpark-3.
+
+> [!NOTE]
+> These results came from a build with overlap on. The change that keeps the Engram tables in system
+> RAM turns overlap off for this model, so they are not the rate of this branch. The size of that loss
+> is not measured; `goals/engram-host-offload/PLAN.md` step 6 measures it.
 
 **1 request**
 
@@ -770,7 +812,7 @@ You must have these items. For the exact packages, and for the items that you do
 | **TPC-C compiler** | `tpc-clang`, in `habanalabs-tools`, which builds the kernels (the tests used 2.7.33) |
 | **Host tools** | `gcc`, `g++`, Python 3.13 or later, [`rustup`](https://rustup.rs), and [`uv`](https://docs.astral.sh/uv/) |
 | **Disk** | 29 GB for Qwen3.8-27B, 306 GiB for GLM-5.3-Flash, or 564 GiB for Mistral-Large-4 |
-| **Host memory** | The Mistral-Large-4 tests used 125 GB |
+| **Host memory** | The Mistral-Large-4 tests used 125 GB. DeepSeek-V4.1-Flash keeps its Engram tables in system RAM, which takes 186 GiB for its 8 ranks |
 
 Wright keeps Resin in this repository, so you do not install it. You do not need the Intel Gaudi
 PyTorch packages.
@@ -1671,9 +1713,15 @@ uv run scripts/check_server.py http://127.0.0.1:8080 --output check.json
 - **Qwen3.8-27B on more than one card.** Split the model across cards, as Mistral-Large-4 and
   GLM-5.3-Flash do. Today it runs on one card.
 - **Qwen3.8-27B in BF16.** Load the BF16 checkpoint. Today Wright runs only the FP8 checkpoint.
-- **DeepSeek-V4.1-Flash on 4 cards.** Keep the Engram tables in host memory, on an NVMe disk, or
-  both. Copy to the cards only the rows that each step reads. The tables are 189 GiB of the
-  475 GiB checkpoint. Without them, the other weights fit on 4 cards. Today the model needs 8 cards.
+- **DeepSeek-V4.1-Flash on 4 cards.** The Engram tables are no longer on the cards, and this shipped
+  for the 8-card preset. Each rank keeps one eighth of each table in system RAM: 23.25 GiB for each
+  rank, or 186.0 GiB for the 8 ranks. That frees 23.25 GiB on each card for the KV cache. Each step
+  makes one upload for each Engram layer, of only the rows that the step reads: two contiguous runs,
+  the FP8 rows and then their scales. The tables are 189 GiB of the 475 GiB checkpoint (264
+  bytes a row), and 186.0 GiB in system RAM (260 bytes a row): `engram_table` folds each row's
+  per-32-element block scales into one row scale. The 4-card case that this entry was written for is
+  still open: without the tables on the cards, the other weights are 71.6 GiB for each card at 4
+  ranks, against 35.8 GiB at 8. Today the model needs 8 cards.
 - **A common weight loader.** One loader for all models that reads each supported quantization
   format. Today each model has its own loader.
 - **More weight formats.** EXL3, MXFP4 for models other than DeepSeek-V4.1-Flash, and possibly

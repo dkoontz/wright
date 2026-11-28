@@ -2,6 +2,76 @@
 
 ## Unreleased
 
+- **DeepSeek-V4.1-Flash keeps its Engram tables in system RAM, not on the cards.** Each rank
+  converts its contiguous eighth of each Engram layer once, at load, into a 260-byte-per-row record
+  (the 256 FP8 bytes then the f32 row scale) in an anonymous `mmap`, and no `eg_table` or `eg_rs`
+  device allocation happens any more. The gather kernel now reads the step's staging buffer by the
+  position of a row in it (`t * J + j`) instead of looking up a global table row (`idx - row0`), so
+  the graph takes a `(256, J*T)` FP8 buffer and its `(J*T,)` scales, and the recipe is
+  `engram_gather_T<T>` rather than one per rank shard and hash mode. The step programs bind that
+  staging buffer, the host fill that writes it exists (`ds41::stage_engram`), and the step program
+  now uploads it: each Engram layer's section emits two `Op::Upload` calls from the pinned copy, the
+  `J * T` FP8 rows into `eg_table` and then their `J * T` f32 scales into `eg_rs`, both before the
+  gather's launch, with the layer's event recorded after them. The native executor fills the copy,
+  waits for that event before the next fill of it, and raises if a shape that hashes its Engram ids
+  on the host has no staging. A prefill chunk stages its rows and is correct, and so does a decode step
+  now that every step hashes on the host (below). **The card check of the upload has not run** (no Gaudi
+  card on the machine where it was written), so serving this model is still untested end to end: see
+  `goals/engram-host-offload/PLAN.md` steps 4 and 5.
+  - The fill is `ds41::stage_engram`: a step's `J * T` rows copied from the rank's 260-byte-record host
+    shard, zeros for every row outside it. Row `t * J + j` is column `t`'s head `j`, which is the same flat
+    order the host hash writes into `Table.engram_ids`, so a layer's ids are taken from that vector
+    and are not computed twice or reordered. A store whose byte count disagrees with its stated row count,
+    a staging buffer of the wrong size, a count of stores, shards and buffers that disagree, and two
+    destinations that overlap (the plan's one-table-pair-per-layer rule) are all refused with an error.
+  - The pinned copies are double buffered with one event per (shape, layer), following the table image's
+    `Images`: `256`-byte-rounded `J * T * 260`-byte strides, `2 * stride` bytes each. A step's two uploads
+    read the half its table image's own upload reads (`R_IMAGE`), so one register names one copy of both.
+    A fill waits on the layer's event before writing a copy and the step program records it after the
+    uploads, which is enough because a step's fill and the queuing of its uploads happen in one call.
+  - The staged copy is two contiguous regions, the FP8 rows first and then the f32 scales, and not one
+    record stride: `rg_h2d_async` is a single `synMemCopyAsync` of a contiguous range, so it cannot
+    gather, while the card's two tensors are not interleaved. `ds41::engram_uploads` is the one
+    definition of the two runs, they tile the copy exactly, and their total is still `J * T * 260`
+    bytes. The gather kernel is unchanged.
+  - The embedding is unchanged: `eg_emb` keeps its `(256 * J, T)` shape, so the rank all-reduce and
+    everything after the gather cannot tell the difference. A row outside this rank's shard is still
+    zero, which the host writes while it fills the staging buffer, so the sum over the ranks is still
+    the full lookup.
+- **DeepSeek-V4.1-Flash hashes its Engram ids on the host for every step, and never overlaps its decode
+  steps.** The device hash retired: `kernels/eg_hash.c`, `hashed()`, `_hash_tables()`, `eg_vocab`, the
+  `eg_xh` / `eg_xl` step tables and the `engram_hash_tables` / `split64` weight helpers are deleted, and so
+  are their registration (the kernel listing is a glob over `kernels/*.c`), the Rust step tables' device-hash
+  entry, and the kernel's card test. Every shape with Engram layers now lays out an `eg.<layer>` id table, so
+  `Tables.engram_ids` is non-empty for a decode shape and the staging fill runs for it; before this, a decode
+  step staged nothing, its two uploads moved zeros, and the gather contributed nothing.
+  - **Overlap is off for this model with no flag.** `Ds41Executor::enqueue_call`'s `sync` decision gained
+    a last term, `|| NO_OVERLAP`, with `NO_OVERLAP` a `true` constant, so every call takes the synchronous
+    branch (`forward_native`). `--no-overlap` would have been a launch flag somebody can turn
+    back on, and an overlapped step is a continuation, which fills no tokens: its Engram tables would be the
+    previous step's ids against its own rows. The decode throughput this costs is **not measured here**;
+    `goals/engram-host-offload/PLAN.md` step 6 measures it on a card.
+  - A decode step's ids are the same host hash a prefill chunk's are, and a step with several columns per
+    row takes each later column's predecessors from the step's own tokens (`tokens[column + j]`). A fill of a
+    step that carries host ids and no tokens is now an error, so no path stages zeros silently:
+    `forward_native` always passes the plan's `token_ids`, and the DSpark verify path is the one caller that
+    fills positions with no tokens, staging nothing.
+  - **The card check has not run** (no Gaudi card, no Synapse SDK, no `tpc-clang` on the machine where this
+    was written): `models/gaudi/tests/test_ds41_engram_upload.py` now also drives a `T = 1` decode step's two
+    uploads and compares the gather against the pre-change `idx - row0` lookup. `crates/resin-py` does not
+    compile on macOS, so `gaudi.rs`, `gaudi_ds41.rs` and `native.py` are uncompiled here.
+- **DeepSeek-V4.1-Flash's freed card memory is now recorded as KV cache capacity.** The Engram tables
+  moved to system RAM, so each card has 23.25 GiB more for the cache. That is 9122 more slabs of the
+  shipped preset and 11,676,160 more tokens of history for one sequence; with DSpark on, 8511 slabs and
+  13,072,896 tokens. The arithmetic is the pool's own (`CacheGeometry` in `deepseek_v41/cache.py`, then
+  `tokens_held` in `deploy/serving.py`), and it reproduces the 13,178,880 tokens that the DSpark-3 build
+  logged on 2026-11-15. The README's DeepSeek-V4.1-Flash section has the derivation and
+  `README.md`'s TODO no longer calls the offload unstarted: it keeps only the 4-card goal, where the
+  other weights are 71.6 GiB a card against 35.8 GiB on 8. `docs/install.md` now states the host memory
+  the tables take (186 GiB over 8 ranks). **No card has measured this**: the arena's real growth per card
+  is a card check, and `goals/engram-host-offload/PLAN.md` step 7 records what a Gaudi host must run.
+  The same step's accounting also shows that a decode shape's Engram step tables got 235,712 bytes
+  smaller, which the plan did not expect.
 - **Wright now needs Python 3.13 or later.** `requires-python` was `>=3.11`, but `uv` picked the
   interpreter itself and every supported path landed on 3.13 except a card host whose system Python
   was 3.12 — Ubuntu 24.04, which `docs/install.md` recommends. On 3.11 and 3.12,

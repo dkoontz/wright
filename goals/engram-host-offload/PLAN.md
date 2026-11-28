@@ -95,8 +95,8 @@ becomes a 260-byte table row, not a dequantized embedding.
 | Lookup kernel, `idx - row0` | `kernels/eg_gather.c:20` |
 | Graph, `rows` and `row0` in the recipe name | `layers.py:325` `engram_gather_graph` |
 | Launch order | `model.py:1468-1476` in `_step_program` |
-| Host hash ids, prefill only | `crates/resin-gaudi/src/ds41/mod.rs:1073` `engram_ids` |
-| Device hash ids, decode | `kernels/eg_hash.c`, tables `eg_xh`/`eg_xl` |
+| Host hash ids, prefill only **before step 5** | `crates/resin-gaudi/src/ds41/mod.rs` `engram_ids` |
+| Device hash ids, decode **before step 5** | `kernels/eg_hash.c`, tables `eg_xh`/`eg_xl` (both retired) |
 | Member geometry | `synapse/native/glue.cpp:325` `geom_eg_gather` |
 
 Two layers hold tables: `engram_layer_ids = (1, 14)`.
@@ -173,8 +173,11 @@ That preserves the current semantics, where the rank sum is the full lookup.
 Keep the staging row order as `t` outer, `j` inner, which is the kernel's index
 space `[J, T]` and its loop order. Then the row index needs no slot table at all.
 
-`geom_eg_gather` (`glue.cpp:325`) already derives its split from the output
-tensor's `[J, T]`, so it needs no change.
+`geom_eg_gather` (`glue.cpp:325`) reads input index 2, which was `idx` (J, T).
+That tensor leaves the graph, so the function changes too: it takes the [J, T]
+split from the output `eg_emb` (256 * J, T), whose dim 1 is T and whose dim 0 is
+256 * J. The staged tensors alone give the product `J * T` and cannot split it,
+so the output is the only tensor left that has both axes.
 
 ### The ids: the one real problem
 
@@ -203,8 +206,11 @@ Why this branch and not downloading the ids:
 
 So: `eg_hash.c`, `_hash_tables` (`model.py:742`), `hashed()` (`model.py:727`) and
 the `eg_xh`/`eg_xl` step tables retire. One hash implementation remains, on the
-host. Overlap goes off with `--no-overlap` (`deploy/serving.py:359`), or by
-forcing the sync branch in `enqueue_call` for this model.
+host. Overlap goes off by forcing the sync branch in `enqueue_call` for this model
+(`NO_OVERLAP` in `crates/resin-py/src/gaudi_ds41.rs`, step 5), and **not** with
+`--no-overlap` (`deploy/serving.py:359`): a launch flag can be turned back on, and
+any overlapping step of this model would read one step's ids against another
+step's rows.
 
 **I have no measurement of what losing overlap costs on this model.** Do not quote
 a number. Step 6 measures it.
@@ -217,7 +223,7 @@ and can land first.
 1. **Host store.** Replace the two `loader.malloc` calls in `_load_table`
    (`model.py:757`) with an `mmap` per layer, filled by `engram_table`. Keep
    `eg_row0`/`eg_rows` as the rank's shard extent.
-   - [ ] Given a loaded model, when the store is read, then it holds the rank's
+   - [x] Given a loaded model, when the store is read, then it holds the rank's
      eighth of each layer in 260-byte records, and no device table was
      allocated. Hardware-free: the store's byte count and a row-by-row compare
      against `engram_rows` (`weights.py:453`) for 1000 random in-shard rows.
@@ -225,32 +231,139 @@ and can land first.
 2. **Kernel and graph.** Change `eg_gather.c:20` to `t * J + j`, drop `idx` and
    `row0`, and change `engram_gather_graph` (`layers.py:325`) to take `T` and
    drop `rows`/`row0` from the recipe name.
+   - [x] The kernel's signature is `void main(tensor table, tensor rs, tensor out)`,
+     its index line is `const int r = t * J + j;`, and its header comment names the
+     staging buffer's row rather than `idx[j, t] - row0`. The graph takes
+     `eg_table` (256, J*T) FP8 and `eg_rs` (J*T,) f32, keeps `eg_emb`'s
+     (256 * J, T), takes no `eg_idx` / `eg_xh` / `eg_xl` / `eg_a0` / `eg_hp`, and
+     is named `engram_gather_T{T}`. `geom_eg_gather` takes [J, T] from `eg_emb`
+     (`glue.cpp:325`), which the plan wrongly said it already did. Hardware-free:
+     `tests/test_deepseek_v41_engram_gather_index.py` (the two index mappings over
+     every rank, the rank sum, the graph's shapes and name, the glue's split, the
+     kernel's source).
    - [ ] Given a staging buffer of `J*T` rows and the same model output, when the
-     graph runs, then `eg_emb` matches the current kernel bit for bit.
-     Hardware-free in structure, card check needed: `test_ds41_kernels.py:505`
-     `test_engram_gather_and_gate` builds the current form and must be rewritten
-     to the staging form.
+     graph runs, then `eg_emb` matches the current kernel bit for bit. **Card
+     check pending.** `test_ds41_kernels.py` `test_engram_gather_and_gate` is
+     rewritten to the staging form, with the pre-change `idx - row0` computation
+     kept as its reference, but this machine has no card so it has not run.
+     Nothing allocates or uploads the staging buffer until steps 3 and 4 land.
 
 3. **Fill the staging.** Add the per-layer gather loop beside `Table.engram_ids`
    in `fill_tokens` (`ds41/mod.rs:753`): map each id to its shard offset, copy
    `J*T` records from the store into the pinned staging, zero the rows outside
    the shard.
-   - [ ] Given a step's ids, when the fill runs, then every in-shard row equals
-     its store record and every out-of-shard row is zero. Hardware-free.
+   - [x] Given a step's ids, when the fill runs, then every in-shard row equals
+     its store record and every out-of-shard row is zero. Hardware-free: `stage_engram`
+     and `EngramStage::fill` in `crates/resin-gaudi/src/ds41/mod.rs` (`cargo test
+     -p resin-gaudi`), and `tests/test_deepseek_v41_engram_stage.py` for the
+     staging the fill writes, its `J * T * 260` byte count, and the allocation
+     `_engram_stage` makes. The staging is a new optional argument of `fill_tokens`
+     (`None` from `Ds41Fill` and from the DSpark verify path, which upload nothing;
+     step 4's `Ds41Executor::fill_with` is the one caller that passes it). The card tensors
+     (`self.engram_stage`, keyed per `(shape, layer)`) and the pinned copies
+     (`self.engram_stage_host`, `self.engram_stage_event`) are allocated and the
+     gather binds the tensors from the dict.
 
 4. **Upload in the step program.** Emit `Op::Upload` before each layer's
    `ops["eg_gather"]` launch (`model.py:1468-1476`), with the pinned copy and its
    event wired through `Ds41Executor` (`gaudi_ds41.rs:1467`, the `image` tuple).
+   - [x] The staged copy is **two contiguous regions**, the `J*T` FP8 rows and then
+     their `J*T` f32 scales, not one 260-byte record stride: `Op::Upload` is one
+     `synMemCopyAsync` of a contiguous range (`rg_h2d_async`), so it cannot
+     gather, while the card's `eg_table` and `eg_rs` are not interleaved. The step
+     program's section emits the table upload, then the scales upload, then the
+     gather's launch, then the layer's event; `ds41::engram_uploads` is the one
+     definition of the two runs, they tile the copy exactly, and their total is
+     still `J*T*260` bytes, so the gather kernel is unchanged. Hardware-free:
+     `tests/test_deepseek_v41_engram_upload.py` (the two runs for decode and
+     prefill shapes, the emitter's exact operands and byte counts, the emitter's
+     order against the launch and the event, `rg_h2d_async`'s single copy) and
+     `cargo test -p resin-gaudi` (`the_two_uploads_tile_the_staging_exactly`).
+   - [x] The executor fills the pinned half its table image uploads (`R_IMAGE`)
+     after the layer's previous upload's event, and hands `ds41::fill` one store,
+     one shard and one destination per Engram layer; a shape that hashes its
+     Engram ids on the host but arrives without staging is refused, and so is a
+     missing store. Hardware-free:
+     `test_the_executor_staging_names_one_store_one_shard_and_one_destination_per_layer`,
+     `test_the_two_halves_of_a_pinned_buffer_are_apart_by_the_stride`, and
+     `test_a_missing_store_is_a_clear_error_and_not_a_silent_zero`. Deviation from
+     this plan: one event per `(shape, layer)` and not one per half, which is
+     enough only because a step's fill and the queuing of its uploads happen in
+     one call, and keeps the model at 24 slots of the runtime's 64.
+   - **Step 5 is a prerequisite for a correct decode step, not a follow-up.** A decode shape's
+     tables carry no host ids (`engram_ids` is empty while `hashed()` is true), so the executor
+     stages nothing for it and its two uploads move zeros: `eg_gather` then contributes nothing.
+     The fill refuses a staging list whose count disagrees with the host ids rather than reading
+     past it, so the executor gates on `Table.engram_ids`, and the pinned copies are zeroed at build
+     so the upload is defined either way. A prefill chunk is correct; a decode step is not until
+     step 5 hashes on the host.
    - [ ] Given a decode step and a prefill chunk, when the step runs, then the
      uploaded byte count equals step 3's staged byte count, and the step's
-     output is unchanged.
+     output is unchanged. **Card check pending**:
+     `models/gaudi/tests/test_ds41_engram_upload.py` drives the two uploads
+     through the runtime's `h2d_async` and asserts the gather's output equals the
+     pre-change `idx - row0` reference, but this machine has no card, no Synapse
+     SDK and no `tpc-clang`, so it has not run. Also unverified here:
+     `crates/resin-py` does not compile on macOS, so `gaudi.rs`,
+     `gaudi_ds41.rs` and `native.py` are uncompiled.
 
 5. **Every step hashes on the host.** Delete the `hashed()` branch from
    `_Tables` (`model.py:298-300`), `_native_fill` (`model.py:1620`), and the
    `_hash_tables` call (`model.py:441`). Make `engram_ids` run for decode shapes.
-   - [ ] Given a decode step, when its tables are filled, then the id table is
+   - [x] Given a decode step, when its tables are filled, then the id table is
      present and equals `engram_rows`-derived ids for the same tokens.
-     Hardware-free against `tests/ds41_reference.py`.
+     Hardware-free against `tests/ds41_reference.py`. Done, and this step is a
+     **prerequisite of a correct step 4**, not a follow-up: until it landed, a
+     decode shape's tables carried no host ids, so the executor staged nothing and
+     its two uploads moved zeros. What landed:
+     - The device hash and everything that fed it are gone: `kernels/eg_hash.c`,
+       `hashed()`, `_hash_tables()`, `eg_vocab`, the `_Tables` `eg_xh`/`eg_xl` pair,
+       the `_native_fill` `engram` list, `Tables.engram` in the Rust fill and its
+       device-hash block, `engram_hash_tables` and `split64` in `weights.py`, and
+       the kernel's card test. The kernel listing is a glob over `kernels/*.c` and
+       the glue dispatches by kernel-file prefix, so deleting the file is the whole
+       registration; `tests/test_deepseek_v41_engram_host_ids.py` greps the tree for
+       every retired name. The two `NOTICE` files named `eg_hash.c`; they no longer do.
+     - Every shape with Engram layers has an `eg.<layer>` id table and a non-empty
+       `Tables.engram_ids`, so `fill_tokens`' host-hash block runs for decode too.
+       `fill_with`'s `staged` gate was left as it was (it already needed only a
+       non-empty `engram_ids` and a shape with staging) and its comment, which said
+       a decode step hashes on the device, is corrected.
+     - **Overlap is off for this model unconditionally**, not through `--no-overlap`:
+       `enqueue_call`'s `sync` decision gained a last term, `|| NO_OVERLAP`, with
+       `NO_OVERLAP` a `true` constant in `crates/resin-py/src/gaudi_ds41.rs`. The
+       decision stays inline there, because the vision-region test reads that
+       function for its media term. A model flag would have needed
+       `deploy/models.py` and `build_executor` to pass it, and any path that could
+       turn overlap back on would read one step's ids against another step's rows:
+       the overlapped step is the continuation, which fills no tokens. The cost is
+       unmeasured here; step 6 measures it.
+     - **The multi-column decode finding.** `ds41::engram_ids` reads a row's column
+       `j` from `tokens[column + j]` and checks `tokens.len() >= column + real`
+       itself, so a multi-column step is hashed from the host tokens it was given,
+       column by column, and a short slice is an error and not zeros. That replaces
+       the device hash's own guard ("a step with several columns per row needs its
+       tokens on the host"), which went with it. `fill_tokens` now refuses a step
+       that carries host ids and no tokens ("a step that hashes on the host needs its
+       tokens"), so a multi-column fill that would have needed them cannot fall back
+       to the device's. The callers that matter: `forward_native`, the sync branch
+       every plan of this model now takes, passes `Some(&tokens)` from
+       `plan.token_ids`; the one caller that fills with several columns a row and no
+       tokens is the DSpark verify path (`fill_with(..., with_tokens: false)`), which
+       stages nothing. The pipelined `decode_pass` with `tokens` None is now
+       unreachable (`NO_OVERLAP`), which is why the guard could go.
+   - [ ] Given a decode step of the real path, when the step runs, then it stages real
+     rows and its output matches the pre-change path. **Card check pending**:
+     `models/gaudi/tests/test_ds41_engram_upload.py`'s
+     `test_a_decode_step_stages_its_own_rows_and_the_gather_matches_the_pre_change_path`
+     drives a `T = 1` shape's two uploads through the runtime and compares the gather
+     against the pre-change `idx - row0` lookup, but this machine has no card, no
+     Synapse SDK and no `tpc-clang`, so it has not run. Also unverified here:
+     `crates/resin-py` does not compile on macOS, so `gaudi.rs`,
+     `gaudi_ds41.rs` and `native.py` are uncompiled; the Linux commands are
+     `cargo clippy --locked --workspace --all-targets -- -D warnings`,
+     `cargo test --locked --workspace` and
+     `uv run python scripts/rust_build_and_types.py`.
 
 6. **Measure the overlap cost.** Run the decode grid of
    `docs/performance.md:313` with and without `--no-overlap`.
@@ -258,11 +371,151 @@ and can land first.
      file records decode throughput at 1, 2, and 8 requests **with the numbers**,
      and those numbers accept or reject the change. Card check.
 
-7. **Weight and arena accounting.** Update the DeepSeek TODO in
-   `README.md:1674`, which currently states this as an unstarted idea, and record
-   the new per-card KV capacity.
+7. **Weight and arena accounting.** Update the DeepSeek TODO in `README.md`, which
+   at the time of writing was line 1674 and which now states this as shipped, and
+   record the new per-card KV capacity. **Hardware-free part done.** Every figure below is from the code's own
+   constants, and every place that the code disagrees with the Numbers table above
+   is named.
+
+   The README entry now says that the Engram tables live in system RAM, one eighth
+   per rank, that this shipped for the 8-card preset, and that one upload per layer
+   per step moves the rows. That upload is two `Op::Upload` calls and not one (the
+   `J * T` FP8 rows, then their scales), which step 4 records as a deviation from
+   this plan's "one upload per layer per step". It keeps a TODO entry for the
+   4-card case only, and it does not delete that goal. The new capacity is in
+   `README.md` under "DeepSeek-V4.1-Flash", section "Card and host memory", and in
+   `docs/install.md` under "Host memory" (186 GiB of host RAM for the 8 ranks).
+
+   **Per-card table bytes that left device memory.** `_load_table`
+   (`model.py:743`) no longer calls `loader.malloc`; `EngramStore.create`
+   (`engram_store.py`) maps `RECORD * rows` bytes instead. `rows` is the rank's
+   shard of `table_rows(total, rank, nranks)` (`weights.py:273`), which is
+   `-(-total // nranks)` rows for every rank but the last:
+
+   | Quantity | Code | Value |
+   |---|---|---|
+   | rows, layer 1, ranks 0-6 | `-(-384006168 // 8)` | 48,000,771 |
+   | rows, layer 14, ranks 0-6 | `-(-384016682 // 8)` | 48,002,086 |
+   | rows, layer 14, rank 7 | `384016682 - 7 * 48002086` | 48,002,080 |
+   | rows per process, layers 1 + 14 | the two above | 96,002,857 |
+   | bytes per process | `260 * 96002857` | 24,960,742,820 = 23.2465 GiB |
+   | bytes, rank 7 | `260 * 96002851` | 24,960,741,260 = 23.2465 GiB |
+   | bytes, all 8 ranks | `260 * 768022850` | 199,685,941,000 = 185.9720 GiB |
+
+   `260 * rows` per layer per rank is the record the store holds: 256 FP8 bytes
+   (`ENGRAM_FP8`) plus the f32 row scale, which is `ENGRAM_RECORD` (`model.py:113`)
+   and `ds41::ENGRAM_RECORD` (`crates/resin-gaudi/src/ds41/mod.rs:820`). The two
+   figures match the Numbers table: 23.25 GiB and 186.0 GiB. The last rank holds
+   1,560 bytes less, because 384,016,682 does not divide by 8; the table's
+   "48,002,086" is that rank's count only if it is rounded up, and its own shard
+   is 6 rows and 1,560 bytes smaller.
+
+   **Nothing else changed size, but one thing got smaller.** Three sizes exist:
+
+   - The cache arena (`attach`, `model.py:481`) is unchanged:
+     `(capacity + 1) * slab_rows * 512` bytes, `CacheGeometry` is the same, and the
+     capacity now comes from the memory that the missing table leaves free. That is
+     the whole point, and it is the effect the card check measures.
+   - The loader is unchanged apart from what it no longer allocates. It has no
+     `eg_table` / `eg_rs` entry and no `eg_a0` / `eg_hp` entry for each Engram layer
+     any more (the device hash retired in step 5), and it keeps its `eg_row0` /
+     `eg_rows` integers. Nothing else in `_load` changed.
+   - The step tables got **smaller**, which the Numbers table does not say. A decode
+     shape's per-layer Engram table was two `(T, 64)` i32 tables (`eg_xh`, `eg_xl`);
+     it is now one `(T, J)` i32 table, `J = 24` (`model.py:112`,
+     `_Tables.__init__`). Over the 7 decode buckets, that is 235,712 bytes less for
+     the two layers: `2 * 2 * (2 * 512 - 96) * 127`.
+
+   **The new staging, computed.** `_engram_stage` (`model.py:841`) allocates, per
+   step shape and per Engram layer, `engram_stride(256 * J * T)` FP8 and
+   `engram_stride(4 * J * T)` f32 on the card, a pinned host copy of
+   `2 * engram_stride(J * T * 260)` bytes, and one event. `engram_stride` rounds up
+   to 256 bytes (`model.py:141`). That rounding adds bytes to the T=1, 2 and 4
+   shapes only: `J * T * 260` is a multiple of 256 from T=8 up. The two shapes the
+   plan names are unaffected:
+
+   | Shape | Rows, one layer | Rows, both layers | Card bytes, both layers | Pinned host, both layers |
+   |---|---|---|---|---|
+   | prefill T=2048 | 49,152 | 98,304 | 25,559,040 = 24.375 MiB | 51,118,080 = 48.75 MiB |
+   | decode T=64 | 1,536 | 3,072 | 798,720 = 780 KiB | 1,597,440 = 1.53 MiB |
+
+   24.375 MiB and 780 KiB match the Numbers table's "24.4 MiB" and "780 KiB".
+   Neither is material against 23.25 GiB: the decode staging is 780 KiB, so 0.0032%
+   of what it buys, and the prefill staging is 24.375 MiB, so 0.102%. Over every
+   shape and both layers the card keeps 48,310,784 bytes, with the `engram_stride`
+   rounding of the T=1, 2 and 4 shapes worth 1,408 of them: that is 46.07 MiB, or
+   0.194% of 23.25 GiB. The pinned host copies are 96,621,568 bytes (92.1 MiB of
+   host RAM, on top of the 186.0 GiB store). So the arena grows by 23.2465 GiB less
+   46.07 MiB, which is 23.2015 GiB.
+
+   **The host side.** One process, both layers, one record each row:
+   `260 * (48000771 + 48002086)` = 24,960,742,820 bytes = 23.2465 GiB. Eight
+   processes: `260 * (384006168 + 384016682)` = 199,685,941,000 bytes =
+   185.9720 GiB. Both match the plan's "23.25 GiB" and "186.0 GiB". The per-step
+   rows also match: `J * T = 24 * 64 = 1536` rows per layer, so 3,072 rows and
+   `3,072 * 260 = 798,720` bytes for a decode step of T=64; `24 * 2048 = 49,152`
+   rows per layer, so 98,304 rows and `98,304 * 260 = 25,559,040` bytes for a
+   prefill chunk of T=2048.
+
+   **Where the code disagrees with the Numbers table.**
+
+   - "Rows per rank at 8 ranks: 48,000,771 and 48,002,086" is the rank 0 to 6
+     shard. Rank 7 gets 48,002,080 of layer 14, because `table_rows` clamps the last
+     slice to `total`. The difference is 6 rows and 1,560 bytes per process, so it
+     does not move "23.25 GiB" or "186.0 GiB".
+   - "New card staging buffer, prefill shape: 24.4 MiB" is that shape's bytes for
+     **both** layers, which is right. One layer is 12.1875 MiB, and the design
+     section above is the one-layer figure ("a `(256, J*T)` FP8 plus `(J*T,)` f32 per
+     layer"). Read the row as the whole shape's staging, not as one buffer.
+   - The plan's prose says "an anonymous `mmap` of 23.25 GiB per process". The total
+     is right, but the store is two mappings and not one: `EngramStore.create` calls
+     `mmap.mmap(-1, 260 * rows)` once for layer 1 and once for layer 14, and their
+     two sizes add to the 23.25 GiB.
+   - The device hash tables that also left the card are not in the table. Each
+     Engram layer had an `eg_a0` of `2 * 8 * vocab` bytes and an `eg_hp` of 1,024
+     bytes, uploaded once. These are kilobytes, so they change no row of the table,
+     and they are named here only so the accounting is complete.
+   - No other disagreement exists. Every other row of the Numbers table is
+     reproduced by the code's constants above.
+
+   **KV capacity, with its derivation.** `23.25 GiB` and the geometry give the
+   figure, and `README.md` shows the arithmetic:
+
+   - `CacheGeometry.from_config` for the shipped preset (40 layers, owners
+     2/8/14/20, ratios 2/2/2/1, `max_write = TMAX = 2048`): a WINDOW block is 5248
+     rows, a HISTORY block 896, so `slab_rows = 5248` and `slab_bytes = 5248 * 512
+     = 2,686,976`. `capacity_for` also charges one WINDOW block of pending state per
+     slab: `state_rows_per_block = 3 * PENDING_SLOTS = 12` rows of 1024 f32, so
+     49,152 bytes. A slab costs 2,736,128 bytes.
+   - `24960742820 / 2736128 = 9122.65`, so the freed memory is 9122 slabs.
+   - A slab holds 1 WINDOW block or `5248 // 896 = 5` HISTORY blocks of 256 tokens,
+     so 1280 tokens.
+   - `9122 * 1280 = 11,676,160` more tokens over a pool of the same shape. One
+     sequence keeps 18 of those slabs for its window, so `tokens_held` moves by the
+     same 11,676,160.
+   - With DSpark on, `draft_layers = 3` makes a WINDOW block 5632 rows, so a slab is
+     2,932,736 bytes, `24960742820 / 2932736 = 8511.08` slabs, and 1536 tokens a
+     slab: 13,072,896 more tokens.
+
+   The estimate reproduces a real log line exactly: 8598 slabs of the DSpark-3 build
+   give 13,178,880 tokens in this arithmetic, which is the number that
+   `goals/vision-tower/evidence/story04/serve.log.txt:100` records. The token figure
+   is therefore derivable from the code without a card measurement, and no card
+   measurement is needed for it. Less the 46.07 MiB of new staging, the gain is 9104
+   slabs and 11,653,120 tokens, or 8494 slabs and 13,046,784 tokens with DSpark on.
+   Both figures are in `README.md`.
    - [ ] Given the shipped 8-card preset, when the server starts, then the arena
-     is larger by about 23.25 GiB per card. Card check.
+     is larger by about 23.25 GiB per card. **Card check pending.** Run
+     `uv run --no-default-groups --group gaudi wright -m <checkpoint>` on a host with
+     8 Gaudi 2 cards, and add `--spec-draft-n-max 3` for the DSpark preset. Read the
+     `ds41: cache N slabs, X GiB per card` line and the `KV pool:` line, then compare
+     them against the same start on the commit before this branch: the slab count
+     should be higher by about 9122 (about 8511 with DSpark), and the arena by about
+     23.25 GiB. A real start gives back the 46.07 MiB of new staging too, so the
+     measured gain should be nearer 9104 slabs (8494 with DSpark) and 23.2015 GiB.
+     This machine has no Gaudi card, so neither the start nor the comparison has run.
+     `capacity_for` subtracts 2 from the quotient for the null slab and a spare, but
+     that term cancels in the difference, so the gain is the quotient itself.
 
 ## Risks
 
