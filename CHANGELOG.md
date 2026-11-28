@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`scripts/sync-typhon.sh` publishes any branch.** `--branch NAME` names the branch to publish
+  rather than the one this checkout sits on, and `--deploy DIR` names another deployment root. The
+  script now points the published branch at the commit and makes `HEAD` name it *before* it moves
+  the tree: `git reset --hard` moves the ref `HEAD` points at, so publishing one branch into a
+  checkout that sat on another rewrote that other branch's ref on the server, and the next
+  `--report` for it measured drift against the wrong tree. Arguments now work in any order, a
+  branch that exists only on the fork is read from the fork, and `--help` no longer needs its line
+  numbers kept current. Tested by `tests/test_sync_typhon_script.py`, 12 tests, no card.
+
 - **DeepSeek-V4.1-Flash keeps its Engram tables in system RAM, not on the cards.** Each rank
   converts its contiguous eighth of each Engram layer once, at load, into a 260-byte-per-row record
   (the 256 FP8 bytes then the f32 row scale) in an anonymous `mmap`, and no `eg_table` or `eg_rs`
