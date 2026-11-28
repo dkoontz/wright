@@ -76,7 +76,13 @@ def stage(store: np.ndarray, row0: int, ids: np.ndarray) -> np.ndarray:
 
     A record is 260 bytes, so a copy of ``n`` records is ``n * 256`` bytes of FP8 rows and then ``n * 4`` bytes
     of f32 scales. An id outside this rank's shard stages zeros, so the sum over the ranks is the lookup.
+
+    ``store`` is this rank's table, either as its ``(rows, 260)`` records or as the flat ``uint8`` array
+    ``EngramStore.array`` hands Rust. Rust sees bytes and addresses a record at ``at * 260``, so flatten
+    first: ``len(store)`` of a ``(1024, 260)`` array counts 1,024 records, not 1,024 * 260 bytes, and the
+    shard test below would then pass for three rows and skip every other one in silence.
     """
+    store = np.ascontiguousarray(store).reshape(-1)
     n = len(ids)
     dest = np.zeros(n * ENGRAM_RECORD, np.uint8)
     (t0, tb), (s0, _) = engram_uploads(n)
