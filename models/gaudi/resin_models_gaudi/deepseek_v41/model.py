@@ -440,6 +440,7 @@ class DeepSeekV41Gaudi:
         self.tables = {s: _Tables(s, self) for s in self.shapes}
         self._check_step_tables()
         self._check_vision_reserve()
+        self._check_recipe_workspace()
         t0 = time.time()
         self.w = weights if weights is not None else self._load(barrier)
         self._check_step_tables()  # now the weight names are known too
@@ -878,7 +879,6 @@ class DeepSeekV41Gaudi:
         for s in self.shapes:
             T, qb = s.T, s.qb
             graphs["embed", s] = L.embed_graph(dev, d, T, cfg.vocab_size)
-            graphs["ffn", s] = L.ffn_graph(dev, d, T, paged=s.prefill and T >= PAGED_T)
             graphs["head", s] = L.head_graph(dev, d, T)
             if self.cut is not None and s.prefill:
                 graphs["store", s] = L.owner_store_graph(
@@ -949,20 +949,7 @@ class DeepSeekV41Gaudi:
                     dev, d, T, s.ix_slots, INDEX_KEYS, nb, self.kmax, query_block=qb,
                     parts=PREFILL_IX_PARTS if s.prefill else 1,
                 )  # fmt: skip
-                cands = (
-                    ("", "source", "user") if cfg.candidate_source_layer >= 0 else ("",)
-                )
                 top = cfg.candidate_topk_blocks
-                for cand in cands:
-                    for radix in (False,) if s.prefill else (False, True):
-                        graphs["sel", s, cand, radix] = L.index_select_graph(
-                            dev, d, T, self.kmax, cand, top, radix,
-                            sparse=cand == "source" and not s.prefill, cand_blocks=self.kb,
-                        )  # fmt: skip
-                    if s.prefill and PREFILTER_BLOCKS:
-                        graphs["sel", s, cand, "pf"] = L.index_select_graph(
-                            dev, d, T, self.kmax, cand, top, cand_blocks=self.kb, prefilter=PREFILTER_BLOCKS
-                        )  # fmt: skip
                 if self.ixc_launches(s):
                     graphs["ixc", s] = L.index_score_graph(
                         dev, d, T, s.ix_slots, INDEX_KEYS, nb, self.kc, query_block=qb,
@@ -989,6 +976,38 @@ class DeepSeekV41Gaudi:
                 (1,) if s.prefill else (1, T)
             ):  # a prefill chunk samples its last column
                 graphs["sample", s, R_] = sample_graph(dev, d, T, R_, self.nranks)  # type: ignore[arg-type]
+        graphs.update(self._moe_and_select_graphs())
+        return graphs
+
+    def _moe_and_select_graphs(self) -> dict[tuple, object]:
+        """The MoE FFN and the index selection graphs: the two families whose workspaces are the
+        largest in a build, and so the ones the held-back memory has to cover.
+
+        Neither takes the arena's geometry, so this runs before the arena exists, which is what
+        lets ``_check_recipe_workspace`` refuse an impossible rank count before the weight upload
+        rather than twenty minutes after it. ``_graphs`` merges what this returns, so the two
+        cannot disagree about which shapes and candidates a build has.
+        """
+        dev, d, cfg = self.device, self.d, self.cfg
+        graphs: dict[tuple, object] = {}
+        for s in self.shapes:
+            T = s.T
+            graphs["ffn", s] = L.ffn_graph(dev, d, T, paged=s.prefill and T >= PAGED_T)
+            if not any(cfg.compress_ratios[i] for i in range(self.n_layers)):
+                continue
+            cands = ("", "source", "user") if cfg.candidate_source_layer >= 0 else ("",)
+            top = cfg.candidate_topk_blocks
+            for cand in cands:
+                for radix in (False,) if s.prefill else (False, True):
+                    graphs["sel", s, cand, radix] = L.index_select_graph(
+                        dev, d, T, self.kmax, cand, top, radix,
+                        sparse=cand == "source" and not s.prefill, cand_blocks=self.kb,
+                    )  # fmt: skip
+                if s.prefill and PREFILTER_BLOCKS:
+                    graphs["sel", s, cand, "pf"] = L.index_select_graph(
+                        dev, d, T, self.kmax, cand, top, cand_blocks=self.kb,
+                        prefilter=PREFILTER_BLOCKS,
+                    )  # fmt: skip
         return graphs
 
     def _attention_key(self, layer: int, s: Shape) -> tuple:
@@ -1007,6 +1026,36 @@ class DeepSeekV41Gaudi:
         ):  # one launch: no index launches between its two parts
             return ("attn", s, ratio, owner, source, residual, capture)
         return ("pre", s, ratio, owner, source, residual, capture)
+
+    def _check_recipe_workspace(self) -> None:
+        """Refuse a build whose recipes need more workspace than this model keeps back, before the
+        weight upload rather than 35 minutes into it.
+
+        Compiles the two families that ask for the most (``_moe_and_select_graphs``) and measures
+        their workspaces against ``text_workspace_reserve``: the held-back memory the recipe
+        workspaces and a vision tower's buffers share. Those two families decided the answer at
+        both 4 and 8 ranks, and nothing else in the build needs the arena, so this is the whole
+        decision at the cost of a warm cache's few compiles.
+
+        It is only the early look. ``_check_recipe_reserve`` measures every recipe once they are
+        all compiled, so a family left out here cannot slip through: it would fail there instead
+        of in a ``synDeviceMalloc`` that names no numbers.
+        """
+        room = self.text_workspace_reserve
+        for key, graph in self._moe_and_select_graphs().items():
+            try:
+                recipe = self.recipes.compile(graph)
+                ask = recipe.workspace
+            finally:
+                graph.destroy()
+            if ask > room:
+                raise MemoryError(
+                    f"{recipe.name} needs a {ask / 2**20:,.0f} MiB workspace, and {self.nranks} "
+                    f"ranks of this build leave only {room / 2**20:,.0f} MiB kept out of the "
+                    f"cache for the recipe workspaces. Each rank holds "
+                    f"{self.d.expert} of each expert's width; more ranks make that workspace "
+                    f"smaller"
+                )
 
     def _check_recipe_reserve(self) -> None:
         """Refuse a build whose recipes need more workspace than this model keeps out of the KV
