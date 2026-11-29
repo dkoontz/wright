@@ -400,8 +400,10 @@ scales into one row scale. That is the 186.0 GiB. The source of both figures is 
 [`goals/engram-host-offload/PLAN.md`](goals/engram-host-offload/PLAN.md), and its step 7 has the
 arithmetic from the code's own constants.
 
-The KV cache gains 9122 slabs, and a sequence's history gains 11,676,160 tokens. The arithmetic is
-from the geometry in
+The KV cache gains 8,407 slabs, and a sequence's history gains 10,760,960 tokens. Both are measured:
+`ds41: cache` went from 8598 slabs and 23.1 GiB a card to 17005 slabs and 45.7 GiB on the shipped
+8-card preset, on 2026-11-28. The arithmetic below gives the same answer once the slab is priced
+right, and comes from the geometry in
 [`deepseek_v41/cache.py`](models/gaudi/resin_models_gaudi/deepseek_v41/cache.py), with the same
 estimates that the server logs (`capacity_for`, then `tokens_held` in
 [`serving.py`](deploy/serving.py) over the pool in
@@ -410,16 +412,19 @@ estimates that the server logs (`capacity_for`, then `tokens_held` in
 - A slab is 5248 rows of 512 bytes, and its WINDOW block holds 49,152 bytes of pending state. A slab
   therefore costs 2,736,128 bytes, and 23.25 GiB of that size is 9122 slabs.
 - A slab holds either one WINDOW block of 128 tokens or 5 HISTORY blocks of 256 tokens. A sequence
-  keeps 18 slabs for its window, and the other slabs hold 1280 tokens each. A pool that is 9122 slabs
-  larger therefore holds `9122 x 1280 = 11,676,160` more tokens.
+  keeps 18 slabs for its window, and the other slabs hold 1280 tokens each. A pool that is 8,407 slabs
+  larger therefore holds `8,407 x 1280 = 10,760,960` more tokens.
 - That estimate gives 13,178,880 tokens for 8598 slabs of the DSpark-3 build, which is exactly the
-  number that the 2026-11-15 run logged. With DSpark on, the 3 DSpark layers make a slab 5632 rows
-  and 2,932,736 bytes, so 23.25 GiB is 8511 slabs and 13,072,896 more tokens.
+  number that the 2026-11-15 run logged. With DSpark on, the 3 DSpark layers add 3 latent pages, so a
+  WINDOW block holds 43 of them: 43 x 129 rows is 5,547, which `window_block_rows` rounds up to 5,632,
+  and a slab costs `5632 x 512 = 2,883,584` bytes. 23.25 GiB of that size is 8,658 slabs. An earlier
+  version of this note priced the same slab at 2,932,736 bytes, which is 5,728 rows and not what
+  `window_block_rows` returns; that understated the gain by 164 slabs.
 
-A card's true figure is the `KV pool:` line that the server logs at startup. This estimate is for the
-23.25 GiB alone, and a real start also gives back 46.07 MiB to the new Engram staging buffers, which
-are allocated for every step shape. Less that memory, the gain is 9104 slabs and 11,653,120 tokens,
-and 8494 slabs and 13,046,784 tokens with DSpark on.
+A card's true figure is the `KV pool:` line that the server logs at startup. The measured 8,407 is
+what a real start gives: it also spends memory on the Engram staging buffers, which exist for every
+step shape, and it rounds the pool against the memory the other allocations leave. Measured, the gain
+is 22.59 GiB a card, where the 23.25 GiB is what the tables alone free.
 
 #### Throughput
 
