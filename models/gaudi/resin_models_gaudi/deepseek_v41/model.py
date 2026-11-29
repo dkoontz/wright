@@ -1073,10 +1073,12 @@ class DeepSeekV41Gaudi:
         The arena and a recipe's workspace come from the same device pool, and the arena is sized
         from the free memory less ``workspace_reserve``, so a workspace larger than what the
         reserve leaves fails later as a ``synDeviceMalloc`` status 26 that names neither figure.
-        Found that way at 4 ranks, 35 minutes into the start: the MoE FFN of a 1024-token prefill
-        asks 3,434 MiB, because each rank's experts are twice as wide with half as many ranks,
-        where the reserve is the same 3,392 MiB at 4 ranks as at 8 (it grows with the context,
-        never with the rank count). ``qwen3_5`` checks the same thing for its recipes.
+        Found that way at 4 ranks, 35 minutes into the start: the MoE FFN of a 1024-token
+        prefill asks 3,434 MiB at 4 ranks against 381 MiB at 8, where the reserve is the same
+        3,392 MiB at 4 ranks as at 8 (it grows with the context, never with the rank count).
+        Halving the ranks is what grew the ask, and the reason is Synapse's, not readable off
+        the shapes: a 2048-token prefill asks 763 MiB at both. ``qwen3_5`` checks the same thing
+        for its recipes.
 
         The room is ``text_workspace_reserve``, not ``workspace_reserve``: a vision build's tower
         mallocs its buffers out of the same held-back memory (``_check_vision_reserve`` checks its
@@ -1088,8 +1090,8 @@ class DeepSeekV41Gaudi:
             raise MemoryError(
                 f"{worst.name} needs a {worst.workspace / 2**20:,.0f} MiB workspace, and this "
                 f"build keeps {room / 2**20:,.0f} MiB out of the cache for the recipe workspaces"
-                f". {self.nranks} ranks leave each expert {self.d.expert} wide; more ranks make "
-                f"that workspace smaller"
+                f". {self.nranks} ranks leave each expert {self.d.expert} wide; the same build on "
+                f"more ranks needs a smaller workspace than this"
             )
 
     def _compile(self) -> None:

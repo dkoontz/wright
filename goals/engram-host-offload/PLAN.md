@@ -695,7 +695,8 @@ and can land first.
   segment only matters if several models of one card layout want the same
   tables.
 - **Does 4 cards become reachable?** Answered 2026-11-29: the offload gets the weights onto
-  4 cards, and the recipe workspace is what stops them serving.
+  4 cards, and the recipe workspace is what stops them serving. See
+  [FOUR-CARDS.md](FOUR-CARDS.md) for how to close the gap.
 
   The weights fit. `checkpoint_weight_bytes` charged each card for the host tables, which made
   the fit check refuse 4 ranks at 119 GiB against 95 free; with the tables subtracted, the 4-card
@@ -706,7 +707,7 @@ and can land first.
   What ended the start was not the cache. Half the ranks double each rank's expert width, and the
   MoE FFN's workspace grows with it: `ds41_ffn_paged_T1024` asks 3,434 MiB at 4 ranks against
   381 MiB at 8, where the room for workspaces is the same 3,392 MiB at both. It grows with the
-  context and never with the rank count, so the ask tripled while the room did not move. The
+  context and never with the rank count, so the ask grew nine-fold while the room did not move. The
   arena had the card by then, so the workspace had nowhere to be allocated and the start died 35
   minutes in on a `synDeviceMalloc` status 26.
 
