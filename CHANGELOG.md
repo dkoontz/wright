@@ -9,8 +9,9 @@
   and the arena is sized from the free memory less `workspace_reserve`, so a workspace larger than
   the reserve can only fail like that. Measured over all 301 recipes of a build: 8 ranks ask at
   most 2,325 MiB, inside the 3,392 MiB the reserve leaves for workspaces, and 4 ranks ask 3,434
-  MiB, 42 over. Halving the ranks doubles each rank's expert width and the workspace with it, while
-  the reserve grows with the context and never with the rank count. `deploy/models.py`'s new
+  MiB, 42 over. Halving the ranks doubles each rank's share of an expert's width, and that one
+  recipe's workspace went from 381 to 3,434 MiB with it. The room did not move:
+  `workspace_reserve` grows with the context and never with the rank count. `deploy/models.py`'s new
   `deepseek_v41-gaudi2-tp4` preset and `--ranks 4` now reach that verdict in 18 seconds instead of
   35 minutes, before the weights upload. `runtime.cpp` gained `rg_workspace_release`, which gives
   the measured workspace back so the arena keeps its memory: 8 cards still get 17,005 slabs.
