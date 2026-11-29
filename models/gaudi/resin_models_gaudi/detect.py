@@ -26,6 +26,11 @@ _QWEN_SIZES = {
 _GLM_FOUR_CARDS = "glm5_3_flash-gaudi2-tp4"
 _GLM_LONG_CONTEXT = "glm5_3_flash-gaudi2-256k"
 _GLM_LONG_TOKENS = 262_144
+# Presets that serve the same weights on 4 cards as on 8, named -tp4 for the 4-card case.
+_FOUR_CARDS = {
+    "glm5_3_flash-gaudi2": _GLM_FOUR_CARDS,
+    "deepseek_v41-gaudi2": "deepseek_v41-gaudi2-tp4",
+}
 
 
 class DetectionError(ValueError):
@@ -111,11 +116,12 @@ def detect(path: Path) -> Detected:
 
 
 def choose_preset(detected: Detected, ranks: int | None, context: int | None) -> str:
-    """GLM-5.3-Flash has one preset per card count and context, with the same weights."""
+    """The preset for a model on ``ranks`` cards and a ``context``, when one model has several
+    presets over the same weights."""
+    if ranks == 4 and detected.preset in _FOUR_CARDS:
+        return _FOUR_CARDS[detected.preset]
     if detected.preset != "glm5_3_flash-gaudi2":
         return detected.preset
-    if ranks == 4:
-        return _GLM_FOUR_CARDS
     if context is not None and context >= _GLM_LONG_TOKENS:
         return _GLM_LONG_CONTEXT
     return detected.preset

@@ -515,8 +515,8 @@ def serve(
         int | None,
         typer.Option(
             metavar="N",
-            help="Cards to split the model across. GLM-5.3-Flash takes 4 or 8. Mistral-Large-4 "
-            "and DeepSeek-V4.1-Flash need 8. Qwen3.5/3.8 runs on 1, 2, 4 or 8, and on 1 only with -f "
+            help="Cards to split the model across. GLM-5.3-Flash and DeepSeek-V4.1-Flash take 4 "
+            "or 8. Mistral-Large-4 needs 8. Qwen3.5/3.8 runs on 1, 2, 4 or 8, and on 1 only with -f "
             "oldqwen. (default: the model's)",
             rich_help_panel=_CARDS,
         ),
