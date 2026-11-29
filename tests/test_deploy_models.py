@@ -1,8 +1,10 @@
 """Shared serving/benchmark configuration preserves runner and checkpoint contracts."""
 
 import json
+import os
 from dataclasses import replace
 from inspect import signature
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -281,3 +283,55 @@ def test_sampling_defaults_come_from_generation_config(tmp_path):
         '{"temperature": "hot", "top_k": true}'
     )
     assert SamplingDefaults.read(tmp_path) == SamplingDefaults()
+
+
+def test_only_deepseek_v41_keeps_weights_in_host_ram(tmp_path):
+    """The Engram tables are the one family's weights that never reach a card, so no other preset
+    may shrink its fit check. A family that keeps everything on the card reports 0."""
+    from deploy.models import checkpoint_host_weight_bytes
+
+    for name in MODEL_SPECS:
+        got = checkpoint_host_weight_bytes(get_model(name), tmp_path)
+        assert got == (0 if get_model(name).family != "deepseek_v41" else got)
+        if get_model(name).family != "deepseek_v41":
+            assert got == 0, f"{name}: {got} bytes claimed for host RAM"
+
+
+def test_four_ranks_of_deepseek_v41_divide_their_checkpoint():
+    """The tp4 preset serves the 8-card preset's weights on 4 cards, so the widths must divide
+    4 ways; the checkpoint's own check is what the ranks run."""
+    from deploy.models import check_gaudi_ranks
+
+    spec = get_model("deepseek_v41-gaudi2-tp4")
+    assert (spec.world_size, spec.attn_tp) == (4, 4)
+    assert spec.checkpoint.repo_id == get_model("deepseek_v41-gaudi2").checkpoint.repo_id
+    assert check_gaudi_ranks(spec, Path("/nonexistent"), 4) is None  # unreadable: skipped
+
+
+CHECKPOINT = Path(os.environ.get("DS41_CHECKPOINT") or "/nonexistent")
+
+
+@pytest.mark.skipif(
+    not (CHECKPOINT / "model.safetensors.index.json").exists(),
+    reason="DS41_CHECKPOINT is not set",
+)
+def test_the_engram_tables_stay_out_of_the_card_fit_check():
+    """The host tables are 189 of the checkpoint's 475 GiB. Charged to the card, they make the
+    start-up check refuse 4 ranks (119 GiB/card against 95 free) although 72 GiB would land."""
+    from deploy.models import (
+        checkpoint_device_weight_bytes,
+        checkpoint_host_weight_bytes,
+        checkpoint_weight_bytes,
+    )
+
+    assert get_model("deepseek_v41-gaudi2-tp4").family == "deepseek_v41"
+    for name in ("deepseek_v41-gaudi2", "deepseek_v41-gaudi2-tp4"):
+        spec = get_model(name)
+        total = checkpoint_weight_bytes(spec, CHECKPOINT)
+        host = checkpoint_host_weight_bytes(spec, CHECKPOINT)
+        device = checkpoint_device_weight_bytes(spec, CHECKPOINT)
+        assert host == pytest.approx(189 * 2**30, rel=0.02)
+        assert device == total - host
+        # 95 GiB free per card, as hl-smi reports on the serving host
+        assert device / 4 < 95 * 2**30, f"{name}: 4 ranks would be refused"
+        assert device / 2 > 95 * 2**30, f"{name}: 2 ranks should not fit"

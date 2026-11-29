@@ -272,29 +272,36 @@ MODEL_SPECS = {
         for name, ranks in (("qwen4_exp-gaudi2", 8), ("qwen4_exp-gaudi2-tp4", 4))
     },
     # Text only: no vision tower. 8 cards; DSpark drafting with --draft-tokens 1..5.
-    "deepseek_v41-gaudi2": ModelSpec(
-        name="deepseek_v41-gaudi2",
-        family="deepseek_v41",
-        accelerator="gaudi2",
-        checkpoint=Checkpoint(
-            repo_id="deepseek-ai/DeepSeek-V4.1-Flash-1017",
-            revision="1bae0e1088993b9b82de08f59de5be5a34e42170",
-            directory="",
-            required_files=("config.json", "tokenizer.json", "tokenizer_config.json"),
-            patterns=("*.json", "model*.safetensors"),
-        ),
-        model_mount="/models/deepseek-v41-flash-1017",
-        model_volume="resin-deepseek-v41-flash-1017-models-v1",
-        gpu="HL-225",
-        label="deepseek_v41-gaudi2",
-        world_size=8,
-        attn_tp=8,
-        context_length=262_144,
-        max_batch_size=64,
-        draft_tokens=0,
-        prefill_chunk_size=2048,
-        media=True,
-    ),
+    # The tp4 preset serves the same weights on 4 cards, which the Engram tables make possible: they
+    # stay in host RAM (see checkpoint_host_weight_bytes), so 4 cards carry the 286 GiB of card
+    # bytes at 72 GiB each. That leaves only a few GiB for cache, so expect the server to report
+    # that a few of the 64 rows fit at the full 262,144-token context; 8 cards hold all 64.
+    **{
+        name: ModelSpec(
+            name=name,
+            family="deepseek_v41",
+            accelerator="gaudi2",
+            checkpoint=Checkpoint(
+                repo_id="deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                revision="1bae0e1088993b9b82de08f59de5be5a34e42170",
+                directory="",
+                required_files=("config.json", "tokenizer.json", "tokenizer_config.json"),
+                patterns=("*.json", "model*.safetensors"),
+            ),
+            model_mount="/models/deepseek-v41-flash-1017",
+            model_volume="resin-deepseek-v41-flash-1017-models-v1",
+            gpu="HL-225",
+            label=name,
+            world_size=ranks,
+            attn_tp=ranks,
+            context_length=262_144,
+            max_batch_size=64,
+            draft_tokens=0,
+            prefill_chunk_size=2048,
+            media=True,
+        )
+        for name, ranks in (("deepseek_v41-gaudi2", 8), ("deepseek_v41-gaudi2-tp4", 4))
+    },
     # Text only: the GGUF has no Pixtral tower; the tokenizer and chat template come from
     # the official release (its vocabulary equals the GGUF's, id for id).
     "mistral_large4-gaudi2": ModelSpec(
@@ -833,6 +840,40 @@ def checkpoint_weight_bytes(spec: ModelSpec, checkpoint: Path) -> int:
         path.stat().st_size
         for path in root.iterdir()
         if path.suffix in (".gguf", ".safetensors")
+    )
+
+
+def checkpoint_host_weight_bytes(spec: ModelSpec, checkpoint: Path) -> int:
+    """The weight bytes that stay in system RAM, so a card needs no room for them.
+
+    DeepSeek-V4.1-Flash's Engram tables are the only such bytes. ``DeepSeekV41Gaudi._load_table``
+    converts each Engram layer's ``engram.embed`` into a host ``EngramStore`` and allocates no
+    device table for it, whichever way the ``engram`` setting goes. That is 189 of this
+    checkpoint's 475 GiB, so charging a card for the whole of
+    :func:`checkpoint_weight_bytes` makes ``serving._startup_problem`` refuse a rank count the
+    cards could hold. Other families keep none of their weights in host RAM.
+    """
+    if spec.family != "deepseek_v41":
+        return 0
+    from resin.models.deepseek_v41 import DeepSeekV41Config
+    from resin_models_gaudi.loading.source import Safetensors
+
+    cfg = DeepSeekV41Config.from_hugging_face(
+        json.loads((Path(checkpoint) / "config.json").read_text())
+    )
+    src = Safetensors(checkpoint, missing_ok=True)
+    return sum(
+        src.nbytes(f"layers.{layer}.engram.embed.{part}")
+        for layer in cfg.engram_layer_ids
+        for part in ("weight", "scale")
+    )
+
+
+def checkpoint_device_weight_bytes(spec: ModelSpec, checkpoint: Path) -> int:
+    """The weight bytes one rank must find room for on its card: the weight files minus what
+    :func:`checkpoint_host_weight_bytes` keeps in system RAM."""
+    return checkpoint_weight_bytes(spec, checkpoint) - checkpoint_host_weight_bytes(
+        spec, checkpoint
     )
 
 

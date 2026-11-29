@@ -37,7 +37,7 @@ from deploy.models import (
     check_cache_types,
     check_gaudi_drafts,
     check_gaudi_ranks,
-    checkpoint_weight_bytes,
+    checkpoint_device_weight_bytes,
     create_recipe,
     create_runner,
     default_draft_tokens,
@@ -804,7 +804,9 @@ def _one_card_model(
         raise SystemExit(1) from None
     ranks = 1 if native_ranks is None else native_ranks.size
     estimate_kv_pool(
-        current_device_free(), checkpoint_weight_bytes(spec, checkpoint), ranks
+        current_device_free(),
+        checkpoint_device_weight_bytes(spec, checkpoint),
+        ranks,
     )
     _remember_load(
         spec,
@@ -1160,7 +1162,7 @@ def serve_gaudi_ranks(parser, args, spec, replicated: list[dict] | None = None) 
         num_layers=args.num_layers,
         numa=args.numa,
         checkpoint=str(checkpoint),
-        weight_bytes=checkpoint_weight_bytes(spec, checkpoint),
+        weight_bytes=checkpoint_device_weight_bytes(spec, checkpoint),
         tokenizer=None if args.tokenizer is None else str(args.tokenizer),
         alias=args.alias,
         assistant=(

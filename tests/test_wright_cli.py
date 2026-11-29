@@ -941,7 +941,9 @@ def test_a_one_card_model_gives_its_drafter_to_the_runner(monkeypatch):
     monkeypatch.setattr(serving, "require_checkpoint", lambda spec, **kwargs: Path("/checkpoint"))
     monkeypatch.setattr(serving, "check_gaudi_drafts", lambda *args: None)
     monkeypatch.setattr(serving, "current_device_free", lambda: 1 << 40)
-    monkeypatch.setattr(serving, "checkpoint_weight_bytes", lambda spec, checkpoint: 1 << 30)
+    monkeypatch.setattr(
+        serving, "checkpoint_device_weight_bytes", lambda spec, checkpoint: 1 << 30
+    )
     monkeypatch.setattr(serving, "_remember_load", lambda *args, **kwargs: None)
     monkeypatch.setattr(serving, "create_runner", create_runner)
     for argv, drafter in (
