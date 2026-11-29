@@ -7,6 +7,62 @@ cache and for running the model on fewer cards.
 Status: not started. Every line reference below was checked against the tree at
 the time of writing.
 
+## Card session: 2026-11-28, typhon
+
+Steps 1 to 7 ran on typhon: 8x Gaudi 2, 314 GiB host RAM, the
+`deepseek_v41-gaudi2` preset at `/mnt/inference/models/DeepSeek-V4.1-Flash-1017`,
+`-np 8 -b 2048 --spec-draft-n-max 3` and 262,144 context, through
+`~/inference/wright-vision/ds4.1/serve.sh`. The build published with
+`scripts/sync-typhon.sh --branch engram-offload` and ended verified equal to
+`1a90c10`, 1,409 files. Every card claim below comes from that tree.
+
+The comparison side is `goals/vision-tower/evidence/story04/serve.log.txt`: the
+same host, the same preset and the same serve script on the commit before this
+branch.
+
+| | Before | `engram-offload` |
+|---|---|---|
+| Weights per card | 63.4 GiB | 40.1 GiB |
+| `ds41: cache` | 8598 slabs, 23.1 GiB | 17005 slabs, 45.7 GiB |
+| One-sequence history | 13,178,880 tokens | 26,092,032 tokens |
+| Layer 1 (an Engram layer) | 326 s | 502 s |
+| Layer 14 (an Engram layer) | 316 s | 681 s |
+| Other 38 layers | 19 to 33 s | 26 to 31 s |
+| Load, total | 18 min 04 s | 40 min 58 s |
+| Host RAM for the tables | none | 186 GiB |
+
+The two numbers the change was for both landed: 23.3 GiB left each card (40.1
+from 63.4), against 23.25 predicted, and the 8 ranks mapped 186.0 GiB of host
+RAM, exactly the figure in the Numbers table. Steps 4, 5 and 7 had their card
+checks closed there. Step 6 did not: see its text.
+
+The other card finding is the load time: 18 min 04 s to 40 min 58 s. It is not
+mainly the row conversion. Layers 1 and 14, the two Engram layers, went from 642
+s to 1,183 s, which is 39% of the extra 1,374 s. The other 38 layers went from
+418 s to 1,218 s, which is 58%, and none of them touches a store.
+
+What they all touch is the host's memory. `EngramStore.create` maps the store
+with `mmap.mmap(-1, ...)` (`engram_store.py:73`), which is anonymous shared
+memory, and Linux backs that with shmem. `/proc/meminfo` then reads `Shmem:
+186.5 GiB` for the 8 stores, and each rank's `smaps_rollup` reports 20 to 23 GiB
+of `Pss_Shmem` against about 1 GiB of `Pss_Anon`. The Design section calls the
+store "ordinary page-cache-backed RAM", and that is wrong: shmem holds no file,
+so reclaim cannot drop it the way it drops a clean file page. Reclaim can only
+swap it, and the host has 8 GiB of swap, which filled.
+
+The result is on every line. Before the change, the ranks read 507 GiB at 479
+MiB/s. Now they read 321 GiB at 134 MiB/s, 3.6x slower, and they read less. The
+cost is therefore not the conversion the plan priced; it is the 186 GiB of
+non-reclaimable shmem crowding out the file pages the checkpoint arrives in.
+Two ways to check that, and neither has run: repeat the start after `swapoff -a
+&& swapon -a` with the checkpoint pre-read, or map the store `MAP_ANONYMOUS |
+MAP_PRIVATE` instead and repeat the start.
+
+The recipe cache also went cold (`340 compiled, 0 from the cache`), which the
+gather graph's new name predicts and which costs 4 s. The plan's open question
+about a side-car file is now worth answering, though a side-car of 186 GiB read
+back as shmem fixes the space but not the reclaim problem.
+
 ## Branch and worktree
 
 All work for this plan lands on a new branch, `engram-offload`, in its own
@@ -297,15 +353,24 @@ and can land first.
      past it, so the executor gates on `Table.engram_ids`, and the pinned copies are zeroed at build
      so the upload is defined either way. A prefill chunk is correct; a decode step is not until
      step 5 hashes on the host.
-   - [ ] Given a decode step and a prefill chunk, when the step runs, then the
+   - [x] Given a decode step and a prefill chunk, when the step runs, then the
      uploaded byte count equals step 3's staged byte count, and the step's
-     output is unchanged. **Card check pending**:
+     output is unchanged. **Checked on 8 cards** (2026-11-28): the two uploads
+     tile the staged copy and the gather's `eg_emb` equals the pre-change
+     `idx - row0` reference bit for bit.
      `models/gaudi/tests/test_ds41_engram_upload.py` drives the two uploads
      through the runtime's `h2d_async` and asserts the gather's output equals the
-     pre-change `idx - row0` reference, but this machine has no card, no Synapse
-     SDK and no `tpc-clang`, so it has not run. Also unverified here:
-     `crates/resin-py` does not compile on macOS, so `gaudi.rs`,
-     `gaudi_ds41.rs` and `native.py` are uncompiled.
+     pre-change `idx - row0` reference. It failed the first time it ran, with
+     `eg_emb` all zero. The cause was in the test, not the kernel: its `stage()`
+     helper asked `len(store) // 260` how many rows the shard held, while both
+     callers pass a `(rows, 260)` array, whose `len` counts records and not
+     bytes. The helper then believed a 1,024-row shard held 3 rows, staged zeros
+     for every other id, and the gather returned the zeros it was handed. Fixed
+     by flattening the store at the helper's entry, the form
+     `EngramStore.array` already gives Rust.
+     `crates/resin-py` also compiles now: macOS gates part of it to Linux, so
+     `gaudi.rs`, `gaudi_ds41.rs` and `native.py` had never been compiled before
+     this run.
 
 5. **Every step hashes on the host.** Delete the `hashed()` branch from
    `_Tables` (`model.py:298-300`), `_native_fill` (`model.py:1620`), and the
@@ -352,24 +417,41 @@ and can land first.
        tokens is the DSpark verify path (`fill_with(..., with_tokens: false)`), which
        stages nothing. The pipelined `decode_pass` with `tokens` None is now
        unreachable (`NO_OVERLAP`), which is why the guard could go.
-   - [ ] Given a decode step of the real path, when the step runs, then it stages real
-     rows and its output matches the pre-change path. **Card check pending**:
-     `models/gaudi/tests/test_ds41_engram_upload.py`'s
+   - [x] Given a decode step of the real path, when the step runs, then it stages real
+     rows and its output matches the pre-change path. **Checked on 8 cards**
+     (2026-11-28):
      `test_a_decode_step_stages_its_own_rows_and_the_gather_matches_the_pre_change_path`
      drives a `T = 1` shape's two uploads through the runtime and compares the gather
-     against the pre-change `idx - row0` lookup, but this machine has no card, no
-     Synapse SDK and no `tpc-clang`, so it has not run. Also unverified here:
-     `crates/resin-py` does not compile on macOS, so `gaudi.rs`,
-     `gaudi_ds41.rs` and `native.py` are uncompiled; the Linux commands are
-     `cargo clippy --locked --workspace --all-targets -- -D warnings`,
-     `cargo test --locked --workspace` and
-     `uv run python scripts/rust_build_and_types.py`.
+     against the pre-change `idx - row0` lookup. It passes after the `stage()` fix
+     above, and so does the rewritten `test_engram_gather_and_gate`: 4 passed in
+     `models/gaudi/tests/test_ds41_engram_upload.py` and
+     `models/gaudi/tests/test_ds41_kernels.py::test_engram_gather_and_gate`.
+     The five hardware-free suites pass on Linux too, 51 tests, the first host
+     where `crates/resin-py` compiled at all.
+     Served traffic agrees: one 600-token greedy generation, one two-turn
+     conversation, and 8-decode streams all answered correctly with no error in
+     the log, where the pre-change decode path would have added nothing at all.
 
 6. **Measure the overlap cost.** Run the decode grid of
    `docs/performance.md:313` with and without `--no-overlap`.
    - [ ] Given the same prompts, when the server runs with overlap off, then this
      file records decode throughput at 1, 2, and 8 requests **with the numbers**,
-     and those numbers accept or reject the change. Card check.
+     and those numbers accept or reject the change. **This step as written cannot
+     run.** Step 5 made `NO_OVERLAP` a `true` constant in
+     `crates/resin-py/src/gaudi_ds41.rs:72`, so no flag selects the overlap path
+     any more and its two sides are two commits, not two flag settings.
+     The off side, measured on 2026-11-28 as a quick probe of one run (a 51-token
+     prompt, 300 tokens generated, no corpus, so not the grid of
+     `docs/performance.md:313`): 1 request 211 tok/s, 2 requests 272 tok/s, 8
+     requests 319 tok/s in aggregate. One 600-token request ran at 146 tok/s.
+     `docs/performance.md:313` gives 130 to 174, 211 to 271, and 465 to 466 for 1,
+     2 and 8 requests at 4K on the pre-change build. The 1 and 2 request cases
+     show no loss; the 8 request case looks worse. **These are not a match**: the
+     prompts here are 51 tokens and 300 tokens of history, not 4K, so the
+     comparison shows nothing yet.
+     To close the step, run `scripts/bench.py` over the pinned corpus on this
+     commit and on the commit before the branch, at 4K context, 1, 2 and 8
+     requests. That costs two loads, 41 minutes and 19 minutes.
 
 7. **Weight and arena accounting.** Update the DeepSeek TODO in `README.md`, which
    at the time of writing was line 1674 and which now states this as shipped, and
@@ -504,8 +586,34 @@ and can land first.
    measurement is needed for it. Less the 46.07 MiB of new staging, the gain is 9104
    slabs and 11,653,120 tokens, or 8494 slabs and 13,046,784 tokens with DSpark on.
    Both figures are in `README.md`.
-   - [ ] Given the shipped 8-card preset, when the server starts, then the arena
-     is larger by about 23.25 GiB per card. **Card check pending.** Run
+   - [x] Given the shipped 8-card preset, when the server starts, then the arena
+     is larger by about 23.25 GiB per card. **Checked on 8 cards** on 2026-11-28,
+     and the change lands. `ds41: cache 17005 slabs, 45.7 GiB per card`, against
+     8598 slabs and 23.1 GiB on the commit before the branch: a gain of 8,407
+     slabs and 22.59 GiB a card, where the estimate above gives 8,494 and 23.20
+     GiB.
+
+     The gap has two parts, and one of them is an error in the estimate, not in
+     the change. The estimate above prices a DSpark slab at 2,932,736 bytes, yet
+     the same sentence says 5,632 rows of 512 bytes, which is 2,883,584 bytes,
+     and `window_block_rows` gives 5,632 rows for the DSpark build. The server's
+     own two figures (45.7 GiB over 17,005 slabs) give 2,885,622 bytes, within
+     0.1% of 5,632 rows and 1.7% from 2,932,736. At the measured size, 23.2465
+     GiB buys 8,650 slabs, and 8,633 net of the 46.07 MiB of staging, not 8,511
+     and 8,494: the estimate was about 140 slabs low. Against 8,633 the measured
+     8,407 is 226 slabs short, which is the memory a real start holds back beyond
+     the staging buffers and the rounding inside the 32 GiB pool estimate.
+     `README.md` now carries the measured 8,407 and the corrected slab price.
+
+     The other figures held. The 8 ranks mapped 186 GiB of shared host memory,
+     the Numbers table's 186.0 GiB and about 23.3 GiB a rank, and each rank
+     reported 24 to 25 GB resident. Per-card weight bytes fell from 63.4 GiB to
+     40.1 GiB, which is the 23.25 GiB the change is for, and it is the cleanest
+     measurement of the gain: it reads the allocation the tables used to occupy
+     and cannot be inflated by a changed pool estimate. See the card session at
+     the top for the load-time cost.
+
+     The command used, and the rest of what the old note asked for: Run
      `uv run --no-default-groups --group gaudi wright -m <checkpoint>` on a host with
      8 Gaudi 2 cards, and add `--spec-draft-n-max 3` for the DSpark preset. Read the
      `ds41: cache N slabs, X GiB per card` line and the `KV pool:` line, then compare
@@ -526,7 +634,12 @@ and can land first.
   tok/s a chunk is about 256 ms, so this is a few percent of the link. Measure it
   in step 4 rather than assume it.
 - **Host RAM.** 186 GiB node-wide, 23.25 GiB per process. Confirm the serving
-  host has it before step 1.
+  host has it before step 1. **Measured 2026-11-28, and it needs more than the
+  figure suggests.** The 8 stores occupy 186.5 GiB as shmem, which reclaim cannot
+  drop, only swap. On a 314 GiB host that leaves about 128 GiB for the file pages
+  of a 475 GiB checkpoint, and the 8 GiB of swap filled during the load. Decode
+  then read from the stores at 242 tok/s with only 0.1 GiB of store pages faulted
+  in, so serving is fine; the start is what suffers. See the card session.
 - **The 260-byte record across a bank boundary.** A shard's rows do not align to
   a page, so the store reader must use `pread` or a byte-offset view and not
   assume row-aligned mapping. Cheap to get wrong, cheap to test.

@@ -2,8 +2,9 @@
 
 A store holds the rows of one Engram layer that one rank owns, as fixed 260-byte records: the row's 256
 bias-7 FP8 bytes, then its f32 row scale. ``engram_table`` writes the records once, at load, into an
-anonymous ``mmap``. The bytes are then ordinary page-cache-backed memory: no card memory, no pinned
-memory and no emulator allocation.
+anonymous ``mmap`` mapped ``ACCESS_COPY``. The bytes are then the process's own anonymous memory: no
+card memory, no pinned memory, no emulator allocation and no shared shmem segment that the host can
+only reclaim by swapping.
 
 The records are not page aligned, so a reader asks for a global table row by its number and gets a byte
 offset into the store, never a row-aligned view.
@@ -70,7 +71,12 @@ class EngramStore:
                 )
         if n <= 0:
             return cls(None, rows.start, 0, total)
-        mm = mmap.mmap(-1, cls.RECORD * n)
+        # `ACCESS_COPY`, not the default: an anonymous mapping with the default access is
+        # MAP_SHARED, which Linux backs with shmem. 186 GiB of shmem across 8 ranks shows in
+        # `Shmem:` and is not reclaimable except by swap, while private anonymous pages are
+        # ordinary per-process memory. The write cost is the same either way, so take the
+        # form that keeps the host's accounting clean.
+        mm = mmap.mmap(-1, cls.RECORD * n, access=mmap.ACCESS_COPY)
         view = np.frombuffer(mm, np.uint8).reshape(n, cls.RECORD)
         for first, data, rs in engram_table(src, layer, rows):
             m = len(data)
