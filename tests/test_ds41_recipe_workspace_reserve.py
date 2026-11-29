@@ -23,13 +23,28 @@ which build every graph with an empty weight dict, so no checkpoint is read):
 - 2 ranks: the same recipe asks 6,393 MiB. That count is refused before any of this, by the weight
   fit check in `deploy/serving.py` (its device-resident weights need 152 GiB per card).
 
+Covering the ask is not the whole of it. `attach` cuts the arena from the free memory less the
+reserve, and the same held-back memory then holds, in order: the step table buffer (`attach`'s
+`self.table`, 41.8 MiB, the same at 4 and 8 ranks), the vision tower's buffers (`vision_bytes()`,
+already a term), what the recipe LOADS malloc per recipe, and one workspace. Measured on a 200-slab
+arena, so the arena is out of the way (`/tmp/preflight.py <ranks> 23.0`), the loads' own data is the
+whole build's cost less the largest workspace: 4,283.8 - 3,433.9 = 849.9 MiB at 4 ranks, 3,231.1 -
+2,381.2 = 849.9 MiB at 8 — a property of the recipe set, not of the rank count. With only the ask as
+a term, the 4-card build built its 3,966-slab arena and died in
+
+    load recipe ds41_ffn_paged_T1024: synDeviceMalloc(...) failed: status=26
+
+because the loads had nothing left to malloc out of: the reserve kept 3,679 MiB and the build needed
+4,326 MiB.
+
 The room is `text_workspace_reserve`, not `workspace_reserve`: a vision build's tower mallocs its
 buffers from the same held-back memory, which story 18 (`vision.py`, and
 `test_vision_memory_in_the_workspace_reserve.py`) already counts and checks.
 
-Two pieces run from their own source, because `resin._resin` needs a built extension, the way
-`test_vision_memory_in_the_workspace_reserve.py` does: the reserve property (which needs a
-stand-in's `kmax`, `kb` and `_recipe_workspace`), and the two checks.
+Three pieces run from their own source, because `resin._resin` needs a built extension, the way
+`test_vision_memory_in_the_workspace_reserve.py` does: the reserve property (which needs a stand-in's
+`kmax`, `kb`, `_recipe_workspace` and step tables), the step table size it reads that figure off, and
+the two checks.
 """
 
 from __future__ import annotations
@@ -45,12 +60,44 @@ MODEL = (ROOT / "models/gaudi/resin_models_gaudi/deepseek_v41/model.py").read_te
 
 # the shipped preset's context (262,144 tokens), whose context term beats the 3 GiB floor
 KMAX, KB, TMAX = 266_240, 36_864, 2_048
-WORKSPACE_RESERVE = 3 << 30  # the model.py:128 floor
-ROOM = max(WORKSPACE_RESERVE, 4 * TMAX * (KMAX + KB) + (1 << 30))  # 3,392 MiB
 MIB = 2**20
 
 # the two measured asks (MiB), one per card count that serves or nearly serves
 ASK_8_RANKS, ASK_4_RANKS = 2_381 * MIB, 3_434 * MIB
+
+
+def _numbers() -> dict:
+    """The integer constants of model.py, so a check uses the real `RECIPE_DATA_RESERVE` and the
+    real floor rather than copies of them that can drift. Handles a literal and a shift."""
+
+    def value_of(node: ast.expr) -> int | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, int):
+            return node.value
+        if (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.LShift)
+            and isinstance(node.left, ast.Constant)
+            and isinstance(node.right, ast.Constant)
+            and isinstance(node.left.value, int)
+            and isinstance(node.right.value, int)
+        ):
+            return node.left.value << node.right.value
+        return None
+
+    out: dict = {}
+    for node in ast.parse(MODEL).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if isinstance(target, ast.Name) and (value := value_of(node.value)) is not None:
+                out[target.id] = value
+    return out
+
+
+# the step table buffer, measured: max(t.nbytes for t in a built model's tables.values())
+TABLE = 43_796_224  # 41.8 MiB, the same at 4 and 8 ranks
+WORKSPACE_RESERVE = _numbers()["WORKSPACE_RESERVE"]
+DATA = _numbers()["RECIPE_DATA_RESERVE"]
+ROOM = max(WORKSPACE_RESERVE, 4 * TMAX * (KMAX + KB) + (1 << 30))  # 3,392 MiB
 
 
 def _source(*names: str) -> str:
@@ -92,14 +139,46 @@ def _model(
     )
 
 
-def _reserve(ask: int = 0, *, kmax: int = KMAX, kb: int = KB) -> int:
+class _StandIn:
+    """Enough of a built `DeepSeekV41Gaudi` for the reserve properties: the numbers they read. The
+    step table is a property of the real build, so it goes through the real property, which the
+    caller exec'd from source."""
+
+    def __init__(
+        self,
+        *,
+        kmax: int,
+        kb: int,
+        ask: int,
+        table: int,
+        step_table_bytes,
+    ) -> None:
+        self.kmax, self.kb, self._recipe_workspace = kmax, kb, ask
+        self.tables = {0: SimpleNamespace(nbytes=table)}
+        self._step_table_bytes = step_table_bytes(self)
+
+
+def _reserve(
+    ask: int = 0, *, kmax: int = KMAX, kb: int = KB, table: int = TABLE
+) -> int:
     """`text_workspace_reserve` run from its own source over a build whose measured recipe ask is
-    ``ask`` (0: the preflight recorded nothing). ``kmax`` and ``kb`` stand for another context."""
-    namespace: dict = {"WORKSPACE_RESERVE": WORKSPACE_RESERVE, "TMAX": TMAX}
-    exec(_source("DeepSeekV41Gaudi", "text_workspace_reserve"), namespace)
-    result = namespace["text_workspace_reserve"](
-        SimpleNamespace(kmax=kmax, kb=kb, _recipe_workspace=ask)
+    ``ask`` (0: the preflight recorded nothing). ``kmax`` and ``kb`` stand for another context,
+    ``table`` for the step table buffer of a build with other shapes."""
+    namespace: dict = {
+        "WORKSPACE_RESERVE": WORKSPACE_RESERVE,
+        "TMAX": TMAX,
+        "RECIPE_DATA_RESERVE": DATA,
+    }
+    for name in ("_step_table_bytes", "text_workspace_reserve"):
+        exec(_source("DeepSeekV41Gaudi", name), namespace)
+    model = _StandIn(
+        kmax=kmax,
+        kb=kb,
+        ask=ask,
+        table=table,
+        step_table_bytes=namespace["_step_table_bytes"],
     )
+    result = namespace["text_workspace_reserve"](model)
     assert isinstance(result, int), f"the reserve returned {result!r}"
     return result
 
@@ -122,6 +201,7 @@ class _Build:
         ranks: int = 4,
     ) -> None:
         self._recipe_workspace = 0
+        self.tables = {0: SimpleNamespace(nbytes=TABLE)}
         self.rank, self.nranks = rank, ranks
         self.asks, self.fails_at = asks, fails_at
         self.released_at: int | None = (
@@ -239,37 +319,75 @@ def test_the_widest_recipe_decides_not_the_first_one() -> None:
     assert "big" in str(raised.value)
 
 
-def test_the_reserve_keeps_the_largest_ask_of_a_4_rank_build() -> None:
-    """What the change exists for: a build that recorded a 3,434 MiB ask must keep at least that
-    much, where the context term alone kept 3,392 MiB and the start was 42 MiB short of booting."""
+def test_the_reserve_keeps_what_a_4_rank_build_holds_of_it() -> None:
+    """What the change exists for. The ask alone was not enough: `attach` cuts the arena from the free
+    memory less the reserve, and the same held-back memory then has to hold this build's step table
+    buffer, what the recipe loads malloc, and one workspace. With only the ask as a term the 4-card
+    build built its arena and died in `load recipe ds41_ffn_paged_T1024: ... status=26`, with 1,678
+    MiB free where the workspace needed 3,434 MiB."""
     kept = _reserve(ASK_4_RANKS)
-    assert kept >= ASK_4_RANKS
-    assert kept == 3_434 * MIB
-    assert kept - ROOM == 42 * MIB, (
-        "4 cards' reserve must grow by the shortfall and no more"
+    assert kept == ASK_4_RANKS + TABLE + DATA, (
+        "the reserve must cover the ask, the step table and the loads' data"
+    )
+    assert kept > ROOM, "4 cards' recipe holdback must beat the context term"
+    assert round(kept / MIB) == 4_326, (
+        f"4 cards' arena gives up {round((kept - ROOM) / MIB)} MiB of what the context term sized"
     )
 
 
+def test_the_build_holds_its_step_table_figure_in_one_place() -> None:
+    """`attach` mallocs the step table buffer and the reserve has to keep room for it, so both read
+    one property. Two copies of that figure drift the first time a shape adds a table, and the
+    reserve stops saying what the build holds."""
+    assert "max(t.nbytes for t in self.tables.values())" in _source(
+        "DeepSeekV41Gaudi", "_step_table_bytes"
+    ), "the term is no longer the buffer attach mallocs"
+    assert "self.table = self._malloc(self._step_table_bytes)" in _source(
+        "DeepSeekV41Gaudi", "attach"
+    ), "attach went back to its own copy of the size"
+
+
+def test_the_loads_data_allowance_cannot_grow_past_what_8_ranks_can_tolerate() -> None:
+    """The allowance is flat, so the only thing that bounds it is the deployment that must not notice
+    it. At 8 ranks the recipe holdback has to stay inside the 3,392 MiB context term, or that arena
+    loses slabs for memory its recipes never asked for. That allows ~970 MiB; a wider constant needs
+    a new measurement of both card counts, not a wider constant."""
+    headroom = ROOM - ASK_8_RANKS - TABLE  # what 8 ranks' context term leaves over its own holdback
+    assert DATA <= headroom, (
+        f"{DATA / MIB:,.0f} MiB allowance puts 8 ranks' recipe holdback over its "
+        f"{ROOM / MIB:,.0f} MiB context term ({headroom / MIB:,.0f} MiB leaves room)"
+    )
+    assert _reserve(ASK_8_RANKS) == ROOM, "8 ranks must keep the context term"
+
+
 def test_a_build_that_recorded_nothing_keeps_the_context_term() -> None:
-    """A preflight that compiled nothing leaves the reserve exactly where the context puts it, so
-    the new term cannot change a build it has not measured."""
+    """A preflight that compiled nothing leaves the reserve exactly where the context puts it, byte
+    for byte, whatever the step tables and the allowance would have added. That is what keeps this
+    term off every build it has not measured, including a vision build's own check, which runs
+    before the preflight."""
     assert _reserve(0) == ROOM == 3_392 * MIB
+    assert _reserve(0, table=10**12) == ROOM, (
+        "the step table and the allowance apply to a build with no measured recipe"
+    )
 
 
 def test_the_8_card_reserve_keeps_its_3_392_mib() -> None:
-    """The deployment that serves today. Over its 301 recipes 8 ranks ask 2,381 MiB, so the
-    measured term loses the `max` there and the 8-card arena keeps all 17,005 of its slabs, with
-    1,011 MiB of the kept-back memory spare. A larger number here took cache from a build whose
-    recipes never asked for it."""
+    """The deployment that serves today. Over its 301 recipes 8 ranks ask 2,381 MiB, so the recipe
+    holdback — that ask, its 41.8 MiB step table and the 850 MiB of loads' data, 3,273 MiB — stays
+    under the context term, and the 8-card arena keeps all 17,005 of its slabs. A larger number here
+    took cache from a build whose recipes never asked for it."""
     kept = _reserve(ASK_8_RANKS)
     assert kept == ROOM == 3_392 * MIB
+    assert ASK_8_RANKS + TABLE + DATA < ROOM, (
+        "8 ranks' recipe holdback must lose the max, not win it"
+    )
     assert kept - ASK_8_RANKS == 1_011 * MIB, (
         "the spare memory the 8-card verdict is measured by"
     )
 
 
-def test_the_reserve_is_the_floor_the_context_term_and_the_measured_ask() -> None:
-    """All three terms are in the `max`. Dropping either of the old two would let the measured ask
+def test_the_reserve_is_the_floor_the_context_term_and_the_recipe_holdback() -> None:
+    """All three are in the property. Dropping either of the first two would let the recipe holdback
     decide a build it says nothing about; dropping the third is the bug this change fixes."""
     body = _source("DeepSeekV41Gaudi", "text_workspace_reserve")
     assert "WORKSPACE_RESERVE" in body, "the 3 GiB floor is gone"
@@ -279,8 +397,11 @@ def test_the_reserve_is_the_floor_the_context_term_and_the_measured_ask() -> Non
     assert "self._recipe_workspace" in body, (
         "the measured ask is not a term of the reserve"
     )
-    assert _reserve(3_300 * MIB, kmax=0, kb=0) == 3_300 * MIB, (
-        "a context at the floor hid the measured ask"
+    assert "RECIPE_DATA_RESERVE" in body, "the loads' data is not a term of the reserve"
+    assert "self._step_table_bytes" in body, "the step table is not a term of the reserve"
+    # a context whose term is the 3 GiB floor, so the recipe holdback decides the reserve there
+    assert _reserve(ASK_8_RANKS, kmax=0, kb=0) == ASK_8_RANKS + TABLE + DATA, (
+        "a context at the floor hid the recipe holdback"
     )
     assert _reserve(0, kmax=0, kb=0) == WORKSPACE_RESERVE == 3 << 30
 
@@ -344,7 +465,10 @@ def test_rank_0_reports_the_ask_and_what_the_reserve_keeps() -> None:
     assert "2,381 MiB" in eight.line, eight.line  # what the recipes asked
     assert "3,392 MiB" in eight.line, eight.line  # what the reserve keeps at 8 ranks
     four = _Build({"ds41_ffn_paged_T1024": ASK_4_RANKS}, ranks=4)
-    assert four.line.count("3,434 MiB") == 2, four.line  # asked, and so kept
+    assert "3,434 MiB" in four.line, four.line  # the ask, where it was measured
+    assert "4,326 MiB" in four.line, (
+        f"the line does not say what the reserve now keeps: {four.line}"
+    )
     assert "rank 0/4" in four.line, "the line does not say whose build it measured"
     quiet = _Build({"ds41_ffn_paged_T1024": ASK_4_RANKS}, ranks=4, rank=2)
     assert quiet.line == "", "a rank other than 0 logged the same figure again"
