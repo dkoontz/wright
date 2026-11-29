@@ -1008,11 +1008,38 @@ class DeepSeekV41Gaudi:
             return ("attn", s, ratio, owner, source, residual, capture)
         return ("pre", s, ratio, owner, source, residual, capture)
 
+    def _check_recipe_reserve(self) -> None:
+        """Refuse a build whose recipes need more workspace than this model keeps out of the KV
+        arena, and name both numbers.
+
+        The arena and a recipe's workspace come from the same device pool, and the arena is sized
+        from the free memory less ``workspace_reserve``, so a workspace larger than what the
+        reserve leaves fails later as a ``synDeviceMalloc`` status 26 that names neither figure.
+        Found that way at 4 ranks, 35 minutes into the start: the MoE FFN of a 1024-token prefill
+        asks 3,434 MiB, because each rank's experts are twice as wide with half as many ranks,
+        where the reserve is the same 3,392 MiB at 4 ranks as at 8 (it grows with the context,
+        never with the rank count). ``qwen3_5`` checks the same thing for its recipes.
+
+        The room is ``text_workspace_reserve``, not ``workspace_reserve``: a vision build's tower
+        mallocs its buffers out of the same held-back memory (``_check_vision_reserve`` checks its
+        share the same way).
+        """
+        worst = max(self.r.values(), key=lambda recipe: recipe.workspace)
+        room = self.text_workspace_reserve
+        if worst.workspace > room:
+            raise MemoryError(
+                f"{worst.name} needs a {worst.workspace / 2**20:,.0f} MiB workspace, and this "
+                f"build keeps {room / 2**20:,.0f} MiB out of the cache for the recipe workspaces"
+                f". {self.nranks} ranks leave each expert {self.d.expert} wide; more ranks make "
+                f"that workspace smaller"
+            )
+
     def _compile(self) -> None:
         progress.building_graphs()
         graphs = self._graphs()
         recipes = self.recipes.compile_many(list(graphs.values()))
         self.r: dict[tuple, Recipe] = dict(zip(graphs.keys(), recipes, strict=True))
+        self._check_recipe_reserve()
         for g in graphs.values():
             g.destroy()
         self.compiles_at_start = self.device.compile_count
