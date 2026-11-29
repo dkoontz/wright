@@ -148,3 +148,78 @@ def test_block_f32_scales_each_128_block():
     assert out.shape == (256, 128)
     np.testing.assert_array_equal(out[:128], 2.0)
     np.testing.assert_array_equal(out[128:], 3.0)
+
+
+def _large(tmp_path, rows: int) -> np.ndarray:
+    """One FP8 tensor of `rows` x 256 bytes, so `rows` x 256 bytes: 4 MiB at 16,384 rows."""
+    w = np.random.default_rng(7).integers(0, 256, (rows, 256), dtype=np.uint8)
+    write_safetensors(tmp_path / "one.safetensors", {"w": ("F8_E4M3", w)})
+    return w
+
+
+def test_a_range_past_the_split_reads_through_the_pool(tmp_path, monkeypatch):
+    """A range past one `_CHUNK` goes to the I/O pool in `_CHUNK` pieces, so a rank
+    that converts between reads keeps requests in flight. The split must not change the bytes:
+    every piece lands at its own offset of the same array."""
+    import resin_models_gaudi.loading.source as source
+
+    # three whole pieces plus a remainder
+    w = _large(tmp_path, (3 * source._CHUNK + 4096) // 256)
+    seen: list[tuple[int, int]] = []
+    real = source._pread_all
+
+    def counted(name, fd, view, start, at, count):
+        seen.append((start + at, count))
+        return real(name, fd, view, start, at, count)
+
+    monkeypatch.setattr(source, "_pread_all", counted)
+    src = Safetensors(tmp_path)
+    np.testing.assert_array_equal(src.read("w"), w)
+    assert len(seen) == 4, f"the range did not split into pieces: {seen}"
+    assert [c for _, c in seen[:3]] == [source._CHUNK] * 3
+    assert len({o for o, _ in seen}) == len(seen), "two reads share an offset"
+    assert sum(c for _, c in seen) == w.nbytes, "the pieces do not tile the tensor"
+    src.close()
+
+
+def test_a_small_range_stays_one_read(tmp_path, monkeypatch):
+    """The 40 KiB norms and 2 MB projections of a layer are most of the calls, and the pool's cost
+    would outweigh any depth there."""
+    import resin_models_gaudi.loading.source as source
+
+    _large(tmp_path, 4096)  # 1 MiB, under one _CHUNK
+    calls: list[tuple[int, int]] = []
+    real = source._pread_all
+    monkeypatch.setattr(
+        source,
+        "_pread_all",
+        lambda *a: (calls.append((a[3], a[5])), real(*a))[1],
+    )
+    src = Safetensors(tmp_path)
+    src.read("w")
+    assert len(calls) == 1, calls
+    src.close()
+
+
+def test_a_read_from_a_conversion_worker_cannot_deadlock(tmp_path):
+    """`expert_slots` maps one conversion worker per expert and each of those reads tensors, so a
+    read submitted to the conversion pool from its own worker would wait on a worker that never
+    frees. Reads therefore take their own pool: a nested read must finish with the conversion pool
+    down to a single busy thread."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import resin_models_gaudi.loading.convert as convert
+    import resin_models_gaudi.loading.source as source
+
+    w = _large(tmp_path, 2 * source._CHUNK // 256)
+    src = Safetensors(tmp_path)
+    tiny = ThreadPoolExecutor(1)  # stands in for a conversion pool with nothing spare
+
+    def one(_):
+        return src.read("w")
+
+    got = list(tiny.map(one, range(4)))
+    assert all((g == w).all() for g in got)
+    tiny.shutdown(wait=True)  # returns only if every nested read completed
+    assert convert.POOL is not source._IO_POOL
+    src.close()

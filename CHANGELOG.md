@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A checkpoint read of more than 16 MiB is read by several threads at once.** `Safetensors._pread`
+  was a serial `os.preadv` loop: one request in flight, then the whole round trip waited for. A
+  quiet host answered one such reader at 231 MiB/s and eight at 339, so a rank spent the seconds it
+  spent converting at the low rate. A large range is now cut into 16 MiB pieces read through a pool
+  of eight, kept apart from `convert.POOL` because the conversions call these reads from inside
+  their own workers and a nested task there can wait on a worker that never frees. Ranges under one
+  piece keep the single `preadv`, which is most of a layer's tensors. **No load has measured the
+  gain yet.** Expect little of it: eight ranks loading already reach about the eight-reader figure
+  between them, so this fills only the gaps where a rank converts instead of reading.
+
 - **`scripts/sync-typhon.sh` publishes any branch.** `--branch NAME` names the branch to publish
   rather than the one this checkout sits on, and `--deploy DIR` names another deployment root. The
   script now points the published branch at the commit and makes `HEAD` name it *before* it moves

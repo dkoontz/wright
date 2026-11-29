@@ -20,6 +20,7 @@ import json
 import os
 import struct
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -38,7 +39,36 @@ DTYPES: dict[str, type] = {
 }
 """NumPy types of the safetensors dtypes. BF16 is its bits (uint16); FP8 and I8 are their bytes."""
 
-_PIECE = 1 << 30
+_CHUNK = 1 << 24
+"""Bytes per ``preadv`` of a large range, and the size below which a range stays one.
+
+16 MiB is about a quarter of the 64 MB the block layer merges into one request, so a piece still
+arrives as one large request. Below one piece the pool's wakeup costs more than the queue depth
+it wins, and the 40 KiB norms and 2 MB LoRA projections of a layer are most of the calls."""
+
+_IO_POOL = ThreadPoolExecutor(8)
+"""Threads for ``preadv`` of one range.
+
+Eight, and no deeper. On a quiet host the serving SSD answered one O_DIRECT reader at 231 MiB/s,
+four at 274, and eight at 339, so the gain flattens by four and a deeper queue buys requests the
+device will not serve. Eight ranks already reach that eight-stream figure between them, so this
+pool's job is to keep the depth up while a rank converts what it read, not to raise the ceiling.
+That is the expected gain and it is small; a load has not measured it.
+
+Keep this pool off ``convert.POOL``. The conversions call back into these reads from inside
+``POOL.map`` workers (``expert_slots`` maps one worker per expert, and each reads four tensors),
+so a task submitted to the conversion pool from one of its own tasks can wait for a worker that
+never frees. Two pools, one each side of that call, cannot deadlock."""
+
+
+def _pread_all(name: str, fd: int, view: memoryview, start: int, at: int, count: int) -> None:
+    """One ``preadv`` pass over ``view[at : at + count]``, at file offset ``start + at``."""
+    end = at + count
+    while at < end:
+        n = os.preadv(fd, [view[at:end]], start + at)
+        if n <= 0:
+            raise OSError(f"short read of {name} from offset {start + at}")
+        at += n
 
 
 class Safetensors:
@@ -137,15 +167,26 @@ class Safetensors:
             self.bytes_read += nbytes
 
     def _pread(self, name: str, file: Path, start: int, out: np.ndarray) -> None:
+        """Fill ``out`` from ``file`` at ``start``, one thread for a small range and several for a
+        large one.
+
+        A serial ``preadv`` loop keeps one request in flight and waits the whole round trip for
+        it. The device serves about 231 MiB/s that way and about 339 with eight readers, so a
+        rank that converts between its reads drops the aggregate toward the low figure while it
+        converts. Splitting the range keeps several requests in flight across that gap.
+
+        Reads of one tensor go to disjoint offsets, so the kernel needs no ordering between them,
+        and a shared file descriptor is safe for ``preadv``.
+        """
         fd = self._fd(file)
         view = memoryview(out.reshape(-1).view(np.uint8))
-        offset = 0
-        while offset < len(view):
-            n = os.preadv(fd, [view[offset : offset + _PIECE]], start + offset)
-            if n <= 0:
-                raise OSError(f"short read of {name} from {file}")
-            offset += n
-        self._count(len(view))
+        n = len(view)
+        pieces = [(o, min(_CHUNK, n - o)) for o in range(0, n, _CHUNK)]
+        if len(pieces) == 1:
+            _pread_all(name, fd, view, start, *pieces[0])
+        else:
+            list(_IO_POOL.map(lambda p: _pread_all(name, fd, view, start, *p), pieces))
+        self._count(n)
 
     def _view(self, file: Path, start: int, count: int) -> np.ndarray:
         with self._lock:
