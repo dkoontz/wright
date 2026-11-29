@@ -158,6 +158,10 @@ class Model:
         cost = _vision("vision_bytes")["vision_bytes"](MAXLL if maxll is None else maxll)
         self.cfg = type("Cfg", (), {"vision": vision})
         self.kmax, self.kb = kmax, kb
+        # The reserve's third term: what the recipe preflight measured. Zero is what a real build
+        # holds when `_check_vision_reserve` runs, since that check precedes the preflight: no
+        # recipe is compiled yet, so an aligner region fits the floor and the context term alone.
+        self._recipe_workspace = 0
         namespace: dict[str, object] = {
             "WORKSPACE_RESERVE": WORKSPACE_RESERVE,
             "TMAX": TMAX,

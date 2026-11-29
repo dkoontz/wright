@@ -433,6 +433,9 @@ class DeepSeekV41Gaudi:
             cfg.candidate_topk_blocks * 8 if cfg.candidate_source_layer >= 0 else 0
         )
         self._hash = None
+        # the largest recipe workspace this build's preflight measured (``_check_recipe_workspace``),
+        # and so one term of what the reserve keeps back; 0 until that check has compiled a recipe
+        self._recipe_workspace = 0
         self._allocs: list[int] = []
         self.loader: WeightLoader | None = None  # None: ``weights`` given
         # The step tables need the config and the geometry only, so build them (and check the
@@ -542,10 +545,21 @@ class DeepSeekV41Gaudi:
     @property
     def text_workspace_reserve(self) -> int:
         """Bytes kept out of the arena for the step tables and the shared workspace, before a vision tower's
-        buffers. The workspace grows with the context: a prefill index selection over candidate blocks
-        (index_select_graph, cand "user") holds the masked scores (kmax, TMAX) and the block maxima
-        (kb, TMAX) as f32."""
-        return max(WORKSPACE_RESERVE, 4 * TMAX * (self.kmax + self.kb) + (1 << 30))
+        buffers. Three terms. ``WORKSPACE_RESERVE`` is the floor. The context term covers a prefill index
+        selection over candidate blocks (index_select_graph, cand "user"), which holds the masked scores
+        (kmax, TMAX) and the block maxima (kb, TMAX) as f32, and it decides the figure at 8 ranks (3,392
+        MiB at the shipped context). ``self._recipe_workspace`` is the largest workspace this build's
+        recipes asked for while ``_check_recipe_workspace`` compiled them: the one term here that follows
+        the rank count. Nothing else does, because Synapse decides a recipe's workspace as it compiles and
+        no product of the shapes predicts it. Measured over all 301 recipes of this checkpoint at 262,144
+        tokens: 8 ranks ask 2,381 MiB (``index_select_T2048_user_pf576``), inside the context term, and 4
+        ranks ask 3,434 MiB (``ds41_ffn_paged_T1024``), 42 over it, because half the ranks leave each
+        expert twice as wide on every rank."""
+        return max(
+            WORKSPACE_RESERVE,
+            4 * TMAX * (self.kmax + self.kb) + (1 << 30),
+            self._recipe_workspace,
+        )
 
     @property
     def workspace_reserve(self) -> int:
@@ -566,7 +580,10 @@ class DeepSeekV41Gaudi:
         this is DeepSeek-V4.1's equivalent, and it needs only the config, the geometry and the region's row
         count. The figure the cost is measured against is the reserve without the vision term: the buffers and
         the workspaces share that held-back memory, so buffers larger than all of it cannot fit whatever the
-        arena leaves. See ``vision.fits_reserve`` and ``vision.vision_bytes``."""
+        arena leaves. It is the room before the measured recipe term too, since ``_check_recipe_workspace``
+        runs after it: no recipe is compiled yet, so the floor and the context term are what an aligner
+        region has to fit, whatever the build's recipes go on to ask. See ``vision.fits_reserve`` and
+        ``vision.vision_bytes``."""
         if self.cfg.vision:
             problem = fits_reserve(MAXLL, self.text_workspace_reserve)
             if problem is not None:
@@ -1028,26 +1045,28 @@ class DeepSeekV41Gaudi:
         return ("pre", s, ratio, owner, source, residual, capture)
 
     def _check_recipe_workspace(self) -> None:
-        """Refuse a build whose recipes need more workspace than this model keeps back, before the
-        weight upload rather than 35 minutes into it.
+        """Measure what this build's recipes ask for in workspace, before the weight upload rather than
+        35 minutes into it, and keep the largest ask as a term of the held-back memory.
 
-        Compiles the two families that ask for the most (``_moe_and_select_graphs``) and measures
-        their workspaces against ``text_workspace_reserve``: the held-back memory the recipe
-        workspaces and a vision tower's buffers share. Those two families decided the answer at
-        both 4 and 8 ranks, and nothing else in the build needs the arena, so this is the whole
-        decision at the cost of a warm cache's few compiles.
+        Compiles the two families that ask the most (``_moe_and_select_graphs``) and keeps the largest
+        workspace they asked for as a term of ``text_workspace_reserve``, so the arena is sized around what
+        this build's rank count actually needs. Those two families decided the answer at both 4 and 8
+        ranks, and nothing else in the build needs the arena, so this reaches the number at the cost of a
+        warm cache's few compiles.
 
-        It is only the early look. ``_check_recipe_reserve`` measures every recipe once they are
-        all compiled, so a family left out here cannot slip through: it would fail there instead
-        of in a ``synDeviceMalloc`` that names no numbers.
+        It measures and does not refuse. Its own ask is now inside the room it would have measured
+        against, so a refusal here could only fire on a term it had just added, and a build that records
+        nothing keeps the context term instead. ``_check_recipe_reserve`` is the refusal: it runs once
+        every recipe is compiled, so the families left out here cannot slip through (an arena-dependent
+        graph cannot be compiled before the arena exists). Without it such a family would fail in a
+        ``synDeviceMalloc`` that names no numbers.
 
-        Compiling a recipe grows the context's workspace to fit it, and that memory comes from the
-        same pool the arena is later cut from, so the workspace is given back afterwards. Left
-        allocated it was charged twice, once by the reserve and once off the free memory
-        ``attach`` measures, and on one card it cost the arena 913 slabs. The next recipe that
-        needs a workspace grows it back, and by then the reserve is what covers it.
+        Compiling a recipe grows the context's workspace to fit it, and that memory comes from the same
+        pool the arena is later cut from, so the workspace is given back once the asks are all recorded.
+        Left allocated it was charged twice, once by the reserve and once off the free memory ``attach``
+        measures, and on one card it cost the arena 913 slabs. The next recipe that needs a workspace grows
+        it back, and by then the reserve is what covers it.
         """
-        room = self.text_workspace_reserve
         try:
             for graph in self._moe_and_select_graphs().values():
                 try:
@@ -1055,16 +1074,17 @@ class DeepSeekV41Gaudi:
                     ask = recipe.workspace
                 finally:
                     graph.destroy()
-                if ask > room:
-                    raise MemoryError(
-                        f"{recipe.name} needs a {ask / 2**20:,.0f} MiB workspace, and "
-                        f"{self.nranks} ranks of this build leave only "
-                        f"{room / 2**20:,.0f} MiB kept out of the cache for the recipe "
-                        f"workspaces. Each rank holds {self.d.expert} of each expert's width; "
-                        f"more ranks make that workspace smaller"
-                    )
+                # every compiled recipe's ask, and before the release below, so the number is kept even
+                # when a later recipe's compile is what ends the start
+                self._recipe_workspace = max(ask, self._recipe_workspace)
         finally:
             self.device.check(self.device.lib.rg_workspace_release(), "release the workspace")
+        if self.rank == 0:
+            self.log(
+                f"ds41 rank {self.rank}/{self.nranks}: recipes ask a "
+                f"{self._recipe_workspace / 2**20:,.0f} MiB workspace, so "
+                f"{self.text_workspace_reserve / 2**20:,.0f} MiB is kept out of the cache"
+            )
 
     def _check_recipe_reserve(self) -> None:
         """Refuse a build whose recipes need more workspace than this model keeps out of the KV
@@ -1083,6 +1103,10 @@ class DeepSeekV41Gaudi:
         The room is ``text_workspace_reserve``, not ``workspace_reserve``: a vision build's tower
         mallocs its buffers out of the same held-back memory (``_check_vision_reserve`` checks its
         share the same way).
+
+        One term of that room is what ``_check_recipe_workspace`` measured of the two families it could
+        compile before the arena existed, so the families it could not (``attention_out`` and
+        ``index_score`` take the arena's geometry) are still measured here, against the whole build.
         """
         worst = max(self.r.values(), key=lambda recipe: recipe.workspace)
         room = self.text_workspace_reserve

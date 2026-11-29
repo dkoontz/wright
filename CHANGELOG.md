@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **DeepSeek-V4.1-Flash keeps room in its cache arena for what its recipes actually ask.**
+  `text_workspace_reserve` had two terms — a 3 GiB floor and one that grows with the context — and
+  neither contains the rank count, so the same 3,392 MiB was kept back at 8 cards and at 4. The
+  memory a build needs does move with the card count. Measured over all 301 recipes of this
+  checkpoint at 262,144 tokens: 8 ranks ask 2,381 MiB at most
+  (`index_select_T2048_user_pf576`), and 4 ranks ask 3,434 MiB (`ds41_ffn_paged_T1024`) — 42 MiB
+  over what was kept, which is why a 4-card start was refused in 18 seconds. The reserve now takes
+  a third term: the largest workspace this build's recipes asked for while
+  `_check_recipe_workspace` compiled them. It measures rather than predicts, because Synapse
+  decides the ask while it compiles and no product of the shapes gives it — the candidate form
+  `2 x 384 experts x (expert width / ranks) x T` says 432 MiB where 4 ranks ask 3,434, and doubling
+  the width moves the ask 9x at T=1024 and not at all at T=2048. At 8 ranks the term loses the
+  `max` by 1,011 MiB, so **8 cards cost nothing**: the context term still decides 3,392 MiB and the
+  arena keeps all 17,005 slabs. At 4 ranks it wins, and the arena gives up 42 MiB — 15 of its 3,981
+  slabs. `WORKSPACE_RESERVE` is unchanged: it applies to every build, and 4 GiB would take about 256
+  slabs from 8-card DeepSeek for memory its recipes never ask for. That check now measures and no
+  longer refuses — its own ask is inside the room it would have measured against — and
+  `_check_recipe_reserve` remains the refusal once every recipe is compiled, so a family the
+  preflight cannot compile before the arena exists (an arena-dependent graph) is still caught. Rank
+  0 logs the ask and what the reserve keeps, before the weights upload. Supersedes the 4-card verdict
+  below, and its 2,325 MiB figure for 8 ranks, which an earlier probe reported. Tested by
+  `tests/test_ds41_recipe_workspace_reserve.py`, no card: the two measurements, the 8-card reserve
+  unchanged at 3,392 MiB, the ask recorded before the workspace is given back and on the path that
+  raises.
+
 - **DeepSeek-V4.1-Flash now refuses a card count its recipes cannot fit, in seconds, with both
   numbers.** A start on 4 cards ran 35 minutes, built its cache arena, and died in
   `compile ds41_ffn_paged_T1024: synDeviceMalloc failed: status=26`, naming neither the size it
@@ -12,8 +37,9 @@
   MiB, 42 over. Halving the ranks doubles each rank's share of an expert's width, and that one
   recipe's workspace went from 381 to 3,434 MiB with it. The room did not move:
   `workspace_reserve` grows with the context and never with the rank count. `deploy/models.py`'s new
-  `deepseek_v41-gaudi2-tp4` preset and `--ranks 4` now reach that verdict in 18 seconds instead of
-  35 minutes, before the weights upload. `runtime.cpp` gained `rg_workspace_release`, which gives
+  `deepseek_v41-gaudi2-tp4` preset and `--ranks 4` reached that verdict in 18 seconds instead of
+  35 minutes, before the weights upload — superseded by the entry above, which lets that build boot
+  instead. `runtime.cpp` gained `rg_workspace_release`, which gives
   the measured workspace back so the arena keeps its memory: 8 cards still get 17,005 slabs.
   Measured against `text_workspace_reserve`, the reserve before the vision tower's buffers, which
   share it (story 18). Tested by `tests/test_ds41_recipe_workspace_reserve.py`, no card.

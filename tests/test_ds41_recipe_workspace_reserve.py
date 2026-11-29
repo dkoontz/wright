@@ -1,5 +1,6 @@
-"""A DeepSeek-V4.1 build whose recipe workspace does not fit the reserve it keeps back is refused,
-and the refusal names both numbers. Hardware-free — no card, no checkpoint, no built extension.
+"""A DeepSeek-V4.1 build keeps out of its KV arena what its recipes actually ask for in
+workspace, and a build whose recipes need more than that is refused with both numbers named.
+Hardware-free — no card, no checkpoint, no built extension.
 
 Found on Typhon at 4 cards: the start ran 35 minutes, made its 3,981-slab arena, and died in
 
@@ -10,21 +11,25 @@ naming neither the size it wanted nor the room that was left. The arena and a re
 come from one device pool, and the arena is sized from the free memory less `workspace_reserve`,
 so a workspace larger than the reserve can only fail like that.
 
-Two measurements settled the design (both from `/tmp/wsx.py` on the serving host, which builds
-every graph with an empty weight dict, so no checkpoint is read):
+Three measurements settle the design (from `/tmp/wsx.py` and `/tmp/full4.py` on the serving host,
+which build every graph with an empty weight dict, so no checkpoint is read):
 
-- 8 ranks, 301 recipes: the largest workspace is 2,325 MiB, inside the 3,392 MiB the reserve
-  leaves for workspaces. The check therefore cannot refuse the layout that serves today.
-- 4 ranks, same 301 graphs: `ds41_ffn_paged_T1024` asks 3,434 MiB, 42 MiB over. Half the ranks
-  double each rank's expert width, and the reserve grows with the context but never with the
-  rank count, so the ask doubles while the room does not move.
+- 8 ranks, 301 recipes: the largest workspace is 2,381 MiB (`index_select_T2048_user_pf576`),
+  inside the 3,392 MiB the reserve's context term leaves for workspaces, with 1,011 MiB spare. So
+  the 8-card arena keeps its 17,005 slabs: at that rank count the measured term loses the `max`.
+- 4 ranks, the same 301 graphs: `ds41_ffn_paged_T1024` asks 3,434 MiB, 42 MiB over. Half the ranks
+  double each rank's expert width, and nothing in the reserve contains the rank count, so the ask
+  grew 9x while the room did not.
+- 2 ranks: the same recipe asks 6,393 MiB. That count is refused before any of this, by the weight
+  fit check in `deploy/serving.py` (its device-resident weights need 152 GiB per card).
 
 The room is `text_workspace_reserve`, not `workspace_reserve`: a vision build's tower mallocs its
 buffers from the same held-back memory, which story 18 (`vision.py`, and
 `test_vision_memory_in_the_workspace_reserve.py`) already counts and checks.
 
-`resin._resin` needs a built extension, so the pieces run from their own source, the way
-`test_vision_memory_in_the_workspace_reserve.py` does.
+Two pieces run from their own source, because `resin._resin` needs a built extension, the way
+`test_vision_memory_in_the_workspace_reserve.py` does: the reserve property (which needs a
+stand-in's `kmax`, `kb` and `_recipe_workspace`), and the two checks.
 """
 
 from __future__ import annotations
@@ -36,14 +41,16 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = (
-    ROOT / "models/gaudi/resin_models_gaudi/deepseek_v41/model.py"
-).read_text()
+MODEL = (ROOT / "models/gaudi/resin_models_gaudi/deepseek_v41/model.py").read_text()
 
 # the shipped preset's context (262,144 tokens), whose context term beats the 3 GiB floor
 KMAX, KB, TMAX = 266_240, 36_864, 2_048
-ROOM = max(3 << 30, 4 * TMAX * (KMAX + KB) + (1 << 30))  # 3,392 MiB
+WORKSPACE_RESERVE = 3 << 30  # the model.py:128 floor
+ROOM = max(WORKSPACE_RESERVE, 4 * TMAX * (KMAX + KB) + (1 << 30))  # 3,392 MiB
 MIB = 2**20
+
+# the two measured asks (MiB), one per card count that serves or nearly serves
+ASK_8_RANKS, ASK_4_RANKS = 2_381 * MIB, 3_434 * MIB
 
 
 def _source(*names: str) -> str:
@@ -63,6 +70,7 @@ def _source(*names: str) -> str:
 
 def _check():
     """`_check_recipe_reserve` bound to a stand-in self."""
+
     def _workspace(self) -> int:  # type: ignore[no-untyped-def]
         return self.workspace
 
@@ -82,6 +90,100 @@ def _model(
         nranks=ranks,
         d=SimpleNamespace(expert=expert),
     )
+
+
+def _reserve(ask: int = 0, *, kmax: int = KMAX, kb: int = KB) -> int:
+    """`text_workspace_reserve` run from its own source over a build whose measured recipe ask is
+    ``ask`` (0: the preflight recorded nothing). ``kmax`` and ``kb`` stand for another context."""
+    namespace: dict = {"WORKSPACE_RESERVE": WORKSPACE_RESERVE, "TMAX": TMAX}
+    exec(_source("DeepSeekV41Gaudi", "text_workspace_reserve"), namespace)
+    result = namespace["text_workspace_reserve"](
+        SimpleNamespace(kmax=kmax, kb=kb, _recipe_workspace=ask)
+    )
+    assert isinstance(result, int), f"the reserve returned {result!r}"
+    return result
+
+
+class _Build:
+    """Enough of a built `DeepSeekV41Gaudi` to run the preflight, and the preflight run against it.
+
+    The reserve property is its own source over this build's recorded ask, so the figure the check
+    logs is the figure the reserve would give. ``fails_at`` names the recipe whose compile raises,
+    standing for the ``synDeviceMalloc`` status 26 that ended the 35 minute start: only the recipes
+    named up to it get compiled.
+    """
+
+    def __init__(
+        self,
+        asks: dict[str, int],
+        *,
+        fails_at: str | None = None,
+        rank: int = 0,
+        ranks: int = 4,
+    ) -> None:
+        self._recipe_workspace = 0
+        self.rank, self.nranks = rank, ranks
+        self.asks, self.fails_at = asks, fails_at
+        self.released_at: int | None = (
+            None  # what the device saw when it freed the workspace
+        )
+        self.destroyed: list[str] = []  # every graph the check finished with
+        self.line = ""  # what rank 0 logged ("" when the check stayed quiet)
+        self.device = SimpleNamespace(
+            lib=SimpleNamespace(rg_workspace_release=self._release),
+            check=lambda code, note: code,
+        )
+        self.recipes = SimpleNamespace(compile=self._compile)
+        self.error = self._run()
+
+    @property
+    def asked(self) -> int:
+        """What the preflight recorded as this build's largest workspace."""
+        return self._recipe_workspace
+
+    @property
+    def text_workspace_reserve(self) -> int:
+        """The reserve property, run from its own source over what this build recorded."""
+        return _reserve(ask=self._recipe_workspace)
+
+    def log(self, message: str) -> None:
+        self.line = message
+
+    def _moe_and_select_graphs(self) -> dict[str, SimpleNamespace]:
+        """The preflight's graphs. The real one builds them, which needs a card; the check only
+        iterates what this returns and destroys each."""
+        names = list(self.asks)
+        if self.fails_at is not None:
+            names = names[: names.index(self.fails_at) + 1]
+        return {
+            n: SimpleNamespace(name=n, destroy=lambda n=n: self.destroyed.append(n))
+            for n in names
+        }
+
+    def _compile(self, graph: SimpleNamespace) -> SimpleNamespace:
+        """What `RecipeCache.compile` answers for one graph: the recipe, and its workspace."""
+        if graph.name == self.fails_at:
+            raise RuntimeError(
+                f"compile {graph.name}: synDeviceMalloc(g_dev, size, 0, 0, &c->ws) "
+                "failed: status=26 (Generic failure)"
+            )
+        return SimpleNamespace(name=graph.name, workspace=self.asks[graph.name])
+
+    def _release(self) -> int:
+        """`rg_workspace_release`: free the workspace, recording the asks kept so far."""
+        self.released_at = self._recipe_workspace
+        return 0
+
+    def _run(self) -> Exception | None:
+        """`_check_recipe_workspace`, from its own source, against this build. What it raises is
+        returned rather than let out: what the build recorded is the point of every call."""
+        namespace: dict = {}
+        exec(_source("DeepSeekV41Gaudi", "_check_recipe_workspace"), namespace)
+        try:
+            namespace["_check_recipe_workspace"](self)
+        except Exception as raised:  # noqa: BLE001 - the caller reads it
+            return raised
+        return None
 
 
 def test_the_reserve_that_leaves_room_for_a_workspace_is_the_one_without_the_tower() -> None:
@@ -113,12 +215,14 @@ def test_the_refusal_says_what_would_change_the_ask() -> None:
 
 
 def test_a_build_inside_the_room_passes() -> None:
-    """8 cards serves today: its 301 recipes ask at most 2,325 MiB, so the check must stay quiet.
-    A check that refused a working layout would be worse than the silent failure it replaced."""
+    """8 cards serves today: its 301 recipes ask at most 2,381 MiB, inside the room, so the check
+    must stay quiet. A check that refused a working layout would be worse than the failure it
+    replaced. The room covers what the preflight measured, so only a family it could not compile —
+    one that takes the arena's geometry — can still be over."""
     _check()(
         _model(
             {
-                "ds41_index_select_T2048_K266240_user_pf576": 2_325 * MIB,
+                "ds41_index_select_T2048_K266240_user_pf576": ASK_8_RANKS,
                 "ds41_ffn_paged_T1024": 381 * MIB,
                 "glm_sample_T2048_R1_n8": 1_011 * MIB,
             },
@@ -133,6 +237,162 @@ def test_the_widest_recipe_decides_not_the_first_one() -> None:
     with pytest.raises(MemoryError) as raised:
         _check()(_model({"small": 10 * MIB, "big": 9_000 * MIB}))
     assert "big" in str(raised.value)
+
+
+def test_the_reserve_keeps_the_largest_ask_of_a_4_rank_build() -> None:
+    """What the change exists for: a build that recorded a 3,434 MiB ask must keep at least that
+    much, where the context term alone kept 3,392 MiB and the start was 42 MiB short of booting."""
+    kept = _reserve(ASK_4_RANKS)
+    assert kept >= ASK_4_RANKS
+    assert kept == 3_434 * MIB
+    assert kept - ROOM == 42 * MIB, (
+        "4 cards' reserve must grow by the shortfall and no more"
+    )
+
+
+def test_a_build_that_recorded_nothing_keeps_the_context_term() -> None:
+    """A preflight that compiled nothing leaves the reserve exactly where the context puts it, so
+    the new term cannot change a build it has not measured."""
+    assert _reserve(0) == ROOM == 3_392 * MIB
+
+
+def test_the_8_card_reserve_keeps_its_3_392_mib() -> None:
+    """The deployment that serves today. Over its 301 recipes 8 ranks ask 2,381 MiB, so the
+    measured term loses the `max` there and the 8-card arena keeps all 17,005 of its slabs, with
+    1,011 MiB of the kept-back memory spare. A larger number here took cache from a build whose
+    recipes never asked for it."""
+    kept = _reserve(ASK_8_RANKS)
+    assert kept == ROOM == 3_392 * MIB
+    assert kept - ASK_8_RANKS == 1_011 * MIB, (
+        "the spare memory the 8-card verdict is measured by"
+    )
+
+
+def test_the_reserve_is_the_floor_the_context_term_and_the_measured_ask() -> None:
+    """All three terms are in the `max`. Dropping either of the old two would let the measured ask
+    decide a build it says nothing about; dropping the third is the bug this change fixes."""
+    body = _source("DeepSeekV41Gaudi", "text_workspace_reserve")
+    assert "WORKSPACE_RESERVE" in body, "the 3 GiB floor is gone"
+    assert "4 * TMAX * (self.kmax + self.kb) + (1 << 30)" in body, (
+        "the context term is gone"
+    )
+    assert "self._recipe_workspace" in body, (
+        "the measured ask is not a term of the reserve"
+    )
+    assert _reserve(3_300 * MIB, kmax=0, kb=0) == 3_300 * MIB, (
+        "a context at the floor hid the measured ask"
+    )
+    assert _reserve(0, kmax=0, kb=0) == WORKSPACE_RESERVE == 3 << 30
+
+
+def test_the_preflight_records_the_largest_ask_it_compiled() -> None:
+    """The measurement, run: the largest ask of the compiled recipes wins, since one workspace
+    serves them all, and that build's reserve then covers it."""
+    for asks, wanted in (
+        (
+            {"ds41_ffn_paged_T1024": ASK_4_RANKS, "ds41_sel_T128": 100 * MIB},
+            ASK_4_RANKS,
+        ),
+        (
+            {"ds41_index_select_T2048": ASK_8_RANKS, "ds41_ffn_paged_T1024": 381 * MIB},
+            ASK_8_RANKS,
+        ),
+        ({}, 0),
+    ):
+        build = _Build(asks)
+        assert build.error is None, build.error
+        assert build.asked == wanted
+        assert build.destroyed == list(asks), (
+            "a graph was left alive, so it holds device memory"
+        )
+        assert _reserve(ask=build.asked) >= wanted, (
+            "the reserve does not cover what was measured"
+        )
+
+
+def test_the_ask_is_recorded_before_the_workspace_is_given_back() -> None:
+    """The release frees the memory, so a release that ran first would lose the number the reserve
+    needs: the device reports what the build had recorded at the moment of the release, and that
+    must be the ask. Keeping the release matters the other way too — leaving it allocated charges
+    the workspace twice, once by the reserve and once off the free memory, which on one card cost
+    the arena 913 slabs."""
+    build = _Build({"ds41_ffn_paged_T1024": ASK_4_RANKS})
+    assert build.released_at == ASK_4_RANKS
+    assert build.asked == ASK_4_RANKS
+
+
+def test_the_ask_survives_a_compile_that_fails() -> None:
+    """The path that raises. Compiling a later recipe can end the start in a status 26; the asks
+    measured before it must still be recorded, and the workspace still given back, so a build that
+    goes on to be refused states how much it wanted instead of naming nothing."""
+    build = _Build(
+        {"ds41_ffn_paged_T1024": ASK_4_RANKS, "ds41_sel_T2048": 9_000 * MIB},
+        fails_at="ds41_sel_T2048",
+    )
+    assert build.error is not None and "status=26" in str(build.error), build.error
+    assert build.asked == ASK_4_RANKS, (
+        "the recipes compiled before the failure were dropped"
+    )
+    assert build.released_at == ASK_4_RANKS, "a failed preflight kept the workspace"
+
+
+def test_rank_0_reports_the_ask_and_what_the_reserve_keeps() -> None:
+    """The number an operator needs when a boot looks short, in the log rather than only inside a
+    refusal, stated where it was measured. Rank 0 only: every rank of one build records the same
+    ask, and the runner already hands the others a silent log."""
+    eight = _Build({"ds41_index_select_T2048": ASK_8_RANKS}, ranks=8)
+    assert "2,381 MiB" in eight.line, eight.line  # what the recipes asked
+    assert "3,392 MiB" in eight.line, eight.line  # what the reserve keeps at 8 ranks
+    four = _Build({"ds41_ffn_paged_T1024": ASK_4_RANKS}, ranks=4)
+    assert four.line.count("3,434 MiB") == 2, four.line  # asked, and so kept
+    assert "rank 0/4" in four.line, "the line does not say whose build it measured"
+    quiet = _Build({"ds41_ffn_paged_T1024": ASK_4_RANKS}, ranks=4, rank=2)
+    assert quiet.line == "", "a rank other than 0 logged the same figure again"
+
+
+def test_the_preflight_measures_but_does_not_refuse() -> None:
+    """Its own ask is now inside the room it would have measured against, so a refusal there could
+    only fire on a term it had just added. `_check_recipe_reserve` is the refusal, over every
+    recipe, and still covers the arena-dependent families this one cannot compile. Both the build
+    that serves and the 4-card build that measures 3,434 MiB pass here."""
+    body = _source("DeepSeekV41Gaudi", "_check_recipe_workspace")
+    code = body[body.index('"""', body.index('"""') + 3) + 3 :]
+    assert "raise" not in code, (
+        "the preflight refuses again, and cannot say anything true"
+    )
+    for asks, ranks in (({"ffn": ASK_4_RANKS}, 4), ({"sel": ASK_8_RANKS}, 8)):
+        build = _Build(asks, ranks=ranks)
+        assert build.error is None, build.error
+
+
+def test_the_measured_ask_is_recorded_in_the_constructor_before_any_reader() -> None:
+    """Ordering, since `text_workspace_reserve` is a property every fit path reads. The field gets
+    its starting value where the other pre-flight state is, and `_check_recipe_workspace` runs
+    before the weight upload — which is before `attach`, and before the two arena paths in
+    `deploy/serving.py`, all of which come after a runner's model is built."""
+    init = _source("DeepSeekV41Gaudi", "__init__")
+    assert "self._recipe_workspace = 0" in init, (
+        "no starting value: a reader could see nothing"
+    )
+    assert init.index("self._recipe_workspace = 0") < init.index(
+        "self._check_recipe_workspace()"
+    ), "the field is set after the check that fills it"
+    assert init.count("self._check_recipe_workspace()") == 1
+    assert init.index("self._check_recipe_workspace()") < init.index("_load("), (
+        "the measurement moved after the weight upload"
+    )
+
+
+def test_the_vision_reserve_check_runs_before_the_measurement() -> None:
+    """`_check_vision_reserve` measures an aligner region against `text_workspace_reserve`, and it
+    runs before the preflight, so the measured ask is never one of its inputs. That is the honest
+    ordering rather than a special case in the check: a bigger reserve could only ever give the
+    tower more room, so the term cannot make a vision build that fits start refusing (story 18 owns
+    that check, and `test_vision_memory_in_the_workspace_reserve.py` runs it at the recorded zero)."""
+    init = _source("DeepSeekV41Gaudi", "__init__")
+    assert init.index("self._check_vision_reserve()") < init.index(
+        "self._check_recipe_workspace()"
+    ), "the vision check now sees a measured ask it has no part in deciding"
 
 
 def test_the_check_runs_after_the_recipes_exist() -> None:
