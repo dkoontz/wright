@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **DeepSeek-V4.1-Flash now refuses a card count its recipes cannot fit, in seconds, with both
+  numbers.** A start on 4 cards ran 35 minutes, built its cache arena, and died in
+  `compile ds41_ffn_paged_T1024: synDeviceMalloc failed: status=26`, naming neither the size it
+  wanted nor the room that was left. The arena and a recipe's workspace come from one device pool,
+  and the arena is sized from the free memory less `workspace_reserve`, so a workspace larger than
+  the reserve can only fail like that. Measured over all 301 recipes of a build: 8 ranks ask at
+  most 2,325 MiB, inside the 3,392 MiB the reserve leaves for workspaces, and 4 ranks ask 3,434
+  MiB, 42 over. Halving the ranks doubles each rank's expert width and the workspace with it, while
+  the reserve grows with the context and never with the rank count. `deploy/models.py`'s new
+  `deepseek_v41-gaudi2-tp4` preset and `--ranks 4` now reach that verdict in 18 seconds instead of
+  35 minutes, before the weights upload. `runtime.cpp` gained `rg_workspace_release`, which gives
+  the measured workspace back so the arena keeps its memory: 8 cards still get 17,005 slabs.
+  Measured against `text_workspace_reserve`, the reserve before the vision tower's buffers, which
+  share it (story 18). Tested by `tests/test_ds41_recipe_workspace_reserve.py`, no card.
+
+- **`--ranks 4` now picks the 4-card preset for a DeepSeek-V4.1 checkpoint.** `choose_preset` knew
+  that mapping for GLM-5.3-Flash only, so 4 ranks selected the 8-card preset. It reads a table of
+  the presets that serve the same weights 4 ways.
+
+- **The start-up fit check no longer charges a card for the Engram tables.**
+  `checkpoint_weight_bytes` summed every safetensors file, tables included, so
+  `serving._startup_problem` asked for 119 GiB per card at 4 ranks against 95 free and refused a
+  layout the cards hold. The tables are converted straight into host stores by `_load_table`,
+  whichever way the `engram` setting goes, so 189 of the checkpoint's 475 GiB never reach a card.
+  The new `checkpoint_device_weight_bytes` subtracts them; 4 ranks now report 72 GiB per card.
+
 - **A checkpoint read of more than 16 MiB is read by several threads at once.** `Safetensors._pread`
   was a serial `os.preadv` loop: one request in flight, then the whole round trip waited for. A
   quiet host answered one such reader at 231 MiB/s and eight at 339, so a rank spent the seconds it

@@ -694,7 +694,21 @@ and can land first.
   rank keeps its own eighth, as decided, so no sharing is needed. A shared
   segment only matters if several models of one card layout want the same
   tables.
-- **Does 4 cards become reachable?** With 23.25 GiB freed per card, the remaining
-  weights are 71.6 GiB per card at 4 ranks against 35.8 GiB at 8. That is a
-  second, larger question, and it is out of scope here. It is the reason the
-  README TODO exists.
+- **Does 4 cards become reachable?** Answered 2026-11-29: the offload gets the weights onto
+  4 cards, and the recipe workspace is what stops them serving.
+
+  The weights fit. `checkpoint_weight_bytes` charged each card for the host tables, which made
+  the fit check refuse 4 ranks at 119 GiB against 95 free; with the tables subtracted, the 4-card
+  start-up reports 72 GiB per card and loads. 4 cards gave 3,981 slabs against 17,005, so 10.7
+  GiB of cache per card rather than 45.7: the freed 23.25 GiB per card was 8 ranks' share, and
+  4 ranks give back only 11.5.
+
+  What ended the start was not the cache. Half the ranks double each rank's expert width, and the
+  MoE FFN's workspace grows with it: `ds41_ffn_paged_T1024` asks 3,434 MiB at 4 ranks against
+  381 MiB at 8, where the room for workspaces is the same 3,392 MiB at both. It grows with the
+  context and never with the rank count, so the ask tripled while the room did not move. The
+  arena had the card by then, so the workspace had nowhere to be allocated and the start died 35
+  minutes in on a `synDeviceMalloc` status 26.
+
+  Wright now refuses that build in 18 seconds, before the weights upload. 4 cards do not serve
+  this model; 8 do, and 8 is the answer to keep. See the workspace note in `CHANGELOG.md`.
