@@ -36,32 +36,69 @@ from 63.4), against 23.25 predicted, and the 8 ranks mapped 186.0 GiB of host
 RAM, exactly the figure in the Numbers table. Steps 4, 5 and 7 had their card
 checks closed there. Step 6 did not: see its text.
 
-The other card finding is the load time: 18 min 04 s to 40 min 58 s. It is not
-mainly the row conversion. Layers 1 and 14, the two Engram layers, went from 642
-s to 1,183 s, which is 39% of the extra 1,374 s. The other 38 layers went from
-418 s to 1,218 s, which is 58%, and none of them touches a store.
+The other card finding is the load time: 18 min 04 s to 40 min 58 s. Two
+explanations were tried, and both measured false, so the cause stays open.
 
-What they all touch is the host's memory. `EngramStore.create` maps the store
-with `mmap.mmap(-1, ...)` (`engram_store.py:73`), which is anonymous shared
-memory, and Linux backs that with shmem. `/proc/meminfo` then reads `Shmem:
-186.5 GiB` for the 8 stores, and each rank's `smaps_rollup` reports 20 to 23 GiB
-of `Pss_Shmem` against about 1 GiB of `Pss_Anon`. The Design section calls the
-store "ordinary page-cache-backed RAM", and that is wrong: shmem holds no file,
-so reclaim cannot drop it the way it drops a clean file page. Reclaim can only
-swap it, and the host has 8 GiB of swap, which filled.
+**Hypothesis one, false: the row conversion.** Layers 1 and 14, the two Engram
+layers, went from 642 s to 1,183 s, which is 39% of the extra 1,374 s. The other
+38 layers went from 418 s to 1,218 s, which is 58%, and none of them touches a
+store. `engram_table` and its `mx8_rows` call are byte-identical on both sides of
+the branch, and they cost 81 s per 48M-row shard on typhon. The store's own write
+is cheaper still: scattering 47.9M records into the 260-byte layout costs 6 s.
+Neither is new work, so neither can pay for 23 minutes.
 
-The result is on every line. Before the change, the ranks read 507 GiB at 479
-MiB/s. Now they read 321 GiB at 134 MiB/s, 3.6x slower, and they read less. The
-cost is therefore not the conversion the plan priced; it is the 186 GiB of
-non-reclaimable shmem crowding out the file pages the checkpoint arrives in.
-Two ways to check that, and neither has run: repeat the start after `swapoff -a
-&& swapon -a` with the checkpoint pre-read, or map the store `MAP_ANONYMOUS |
-MAP_PRIVATE` instead and repeat the start.
+**Hypothesis two, false: shmem crowding out the file cache.** `EngramStore.create`
+mapped the store with `mmap.mmap(-1, ...)` (`engram_store.py:73`), which is
+anonymous MAP_SHARED, which Linux backs with shmem. The 8 stores did read back as
+`Shmem: 186.5 GiB`, 20 to 23 GiB of `Pss_Shmem` a rank against about 1 GiB of
+`Pss_Anon`. The Design section calls those bytes "ordinary page-cache-backed
+RAM", and that is wrong: shmem holds no file, so reclaim cannot drop them the way
+it drops a clean file page. But cold reads of the checkpoint measured 264 MiB/s
+with no store mapped, 258 MiB/s with all 186 GiB held as shmem, and 266 MiB/s
+after `swapoff -a && swapon -a` cleared the swap. The store's memory class moves
+the read path by about 2%, so it is not the cost. Mapping it `ACCESS_COPY` fixed
+the accounting and not the load: see the 2026-11-29 session.
 
-The recipe cache also went cold (`340 compiled, 0 from the cache`), which the
-gather graph's new name predicts and which costs 4 s. The plan's open question
-about a side-car file is now worth answering, though a side-car of 186 GiB read
-back as shmem fixes the space but not the reclaim problem.
+What the measurements do support is that a cold start is disk bound, and that the
+18 min 04 s figure was not cold. One pass over the 475 GiB checkpoint costs 31 min
+at the 264 MiB/s this SSD measures cold, measured three separate times. The before
+run finished in 18 min 04 s, under that floor, so much of the checkpoint came from
+the page cache. Some of it also arrived more than once: `_mx8` calls
+`src.read(name)` with no row range for many weights (`weights.py:344`), so every
+rank reads those tensors whole and slices them afterwards. The Engram tables do it
+the other way, since `engram_table` passes a row range and each rank preads only
+its own eighth. Treat the before run's 18 min 04 s as a warm-cache figure, and
+cost a cold start on the commit before the branch before accepting any number here
+as the change's price. The recipe cache also went cold (`340 compiled, 0 from the
+cache`), which the gather graph's new name predicts and which costs 4 s.
+
+## Card session: 2026-11-29, typhon, the store mapped ACCESS_COPY
+
+`6b658d7` maps the store `ACCESS_COPY`, which is `mmap`'s POSIX spelling of
+MAP_PRIVATE (`mmap` has no `ACCESS_PRIVATE`). Same host, same preset, same caches
+cleared. The accounting changed as predicted and the load did not improve.
+
+| | Before | `1a90c10` shared | `6b658d7` private |
+|---|---|---|---|
+| Load | 18 min 04 s | 41 min 25 s | **58 min 00 s** |
+| Host `Shmem:` | 0 | 186.5 GiB | **6.3 GiB** |
+| Where the store lives | n/a | rank shmem | rank anonymous memory |
+| Swap, at the end | n/a | 8 GiB of 8 | 7 GiB of 7 |
+| `ds41: cache` | 8598 slabs | 17005 slabs | 17005 slabs |
+| `KV pool:` | 23.1 GiB | 45.7 GiB | 45.7 GiB |
+| Weights per card | 63.4 GiB | 40.1 GiB | 40.1 GiB |
+
+The two figures the change is for are unchanged and still right: 45.7 GiB and
+17,005 slabs a card, and 40.1 GiB of weights a card. After the boot the serve
+checks pass again, 15 passed and 3 skipped across the store and card suites, and
+the two-turn and long-decode requests answered correctly.
+
+The private mapping is therefore a bookkeeping change and not a fix, since
+anonymous private pages are swap-backed just as shmem is. Its 58 min 00 s is 17
+minutes worse than the shared mapping, which is the case that should have been
+faster: read that as a warning about run to run spread rather than as a
+measurement, and read "the store's memory class costs about 2% of the read path"
+as settled.
 
 ## Branch and worktree
 
@@ -634,12 +671,13 @@ and can land first.
   tok/s a chunk is about 256 ms, so this is a few percent of the link. Measure it
   in step 4 rather than assume it.
 - **Host RAM.** 186 GiB node-wide, 23.25 GiB per process. Confirm the serving
-  host has it before step 1. **Measured 2026-11-28, and it needs more than the
-  figure suggests.** The 8 stores occupy 186.5 GiB as shmem, which reclaim cannot
-  drop, only swap. On a 314 GiB host that leaves about 128 GiB for the file pages
-  of a 475 GiB checkpoint, and the 8 GiB of swap filled during the load. Decode
-  then read from the stores at 242 tok/s with only 0.1 GiB of store pages faulted
-  in, so serving is fine; the start is what suffers. See the card session.
+  host has it before step 1. **Measured 2026-11-28: 314 GiB serves the model, and
+  the start is slower than this figure explains.** Decode reads the stores well,
+  since one 800-token generation ran at 242 tok/s with only 0.1 GiB of store pages
+  faulted in, so a step does not re-read the tables from swap. Look at the start,
+  but read the load-time note in the card session first: the store's memory class
+  moves cold read throughput by about 2% either way, so a slow start is not the
+  store's class.
 - **The 260-byte record across a bank boundary.** A shard's rows do not align to
   a page, so the store reader must use `pread` or a byte-offset view and not
   assume row-aligned mapping. Cheap to get wrong, cheap to test.
