@@ -22,17 +22,26 @@
   **4 ranks: 3,434 + 42 + 850 = 4,326 MiB held back** (was 3,434), over the 3,392 MiB context term, so
   the arena gives up 892 MiB — 319 slabs of the 2.80 MiB each. In one and the same probe run, the same
   free memory with the ask alone as the term cuts 3,914 slabs and this cuts 3,595, and
-  `FITS: 3,595 slabs, 335 recipes, 854.5 MiB free at the end`. A boot that made 3,966 will make about
-  3,647, and 8 sequences at 262,144 tokens need 1,663 of those slabs.
-  **8 ranks: 2,381 + 42 + 850 = 3,273 MiB** (held back: still 3,392, the context term), under it, so
-  **8 cards cost nothing** and keeps all 17,005 slabs; the probe at that slab count repeats what it
-  already reported, 15.9 MiB free at the end. Keep `RECIPE_DATA_RESERVE` at or below ~970 MiB or 8 ranks
-  start paying for it. That 15.9 MiB is the finding of this work and not its subject: an 8-card build
-  ends its recipe loads with 15.9 MiB free of a 95 GiB card, so it has no margin of the kind this adds,
-  and the next graph that grows its recipe data there will fail at the load rather than at the arena.
-  `WORKSPACE_RESERVE` is unchanged, and so is the 8-card path. Supersedes the 4-card verdict below.
-  Tested by `tests/test_ds41_recipe_workspace_reserve.py`, no card: both card counts' figures, the
-  recorded-zero build, and a check that refuses a `RECIPE_DATA_RESERVE` wide enough to reach 8 ranks.
+  `FITS: 3,595 slabs, 335 recipes, 854.5 MiB free at the end`.
+  **8 ranks: 2,381 + 42 + 850 = 3,273 MiB**, under the context term, so **8 cards cost nothing**.
+
+  **Both card counts now boot and serve on Typhon** (`WRIGHT_RANKS=4 ./serve.sh`, then the 8-card
+  `serve.sh`, cold recipe caches, 2026-11-29). 4 cards: `ds41 rank 0/4: recipes ask a 3,434 MiB
+  workspace, so 4,326 MiB is kept out of the cache`, then `cache 3647 slabs, 9.8 GiB per card`, `holds
+  8 of 8 sequences at 262,144 tokens`, `ready after 36 min 37 s` — the 3,647 the probe predicted, 319
+  slabs fewer than the 3,966 the same build cut without the term. 8 cards: `recipes ask a 2,381 MiB
+  workspace, so 3,392 MiB is kept out of the cache` — the term loses the `max` there — and
+  `cache 17005 slabs, 45.7 GiB per card`, unchanged, `holds 8 of 8 sequences at 262,144 tokens`, ready
+  after 31 min 57 s. Both answered a chat completion, and `scripts/check_server.py` passed 7 and failed
+  0 against 4 cards. 2 cards still refuses before the loader, on the weights: 143 GiB per card against
+  95 free. Nothing here measures throughput, so 4 cards is not yet a cheaper serving unit.
+  Keep `RECIPE_DATA_RESERVE` at or below ~970 MiB or 8 ranks start paying for it. That 15.9 MiB is the
+  finding of this work and not its subject: an 8-card build ends its recipe loads with 15.9 MiB free of
+  a 95 GiB card, so it has no margin of the kind this adds, and the next graph that grows its recipe
+  data there will fail at the load rather than at the arena. `WORKSPACE_RESERVE` is unchanged, and so is
+  the 8-card path. Supersedes the 4-card verdict below. Tested by
+  `tests/test_ds41_recipe_workspace_reserve.py`, no card: both card counts' figures, the recorded-zero
+  build, and a check that refuses a `RECIPE_DATA_RESERVE` wide enough to reach 8 ranks.
 
 - **DeepSeek-V4.1-Flash keeps room in its cache arena for what its recipes actually ask.**
   `text_workspace_reserve` had two terms — a 3 GiB floor and one that grows with the context — and

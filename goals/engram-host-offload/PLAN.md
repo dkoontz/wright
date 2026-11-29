@@ -711,5 +711,10 @@ and can land first.
   arena had the card by then, so the workspace had nowhere to be allocated and the start died 35
   minutes in on a `synDeviceMalloc` status 26.
 
-  Wright now refuses that build in 18 seconds, before the weights upload. 4 cards do not serve
-  this model; 8 do, and 8 is the answer to keep. See the workspace note in `CHANGELOG.md`.
+  Wright first refused that build in 18 seconds, before the weights upload. Answered again the
+  same day: 4 cards now serves. The fix was the measured reserve term of
+  [FOUR-CARDS.md](FOUR-CARDS.md), plus the two things that room also has to hold, which the
+  handoff missed — the step table buffer and what the recipe loads malloc — and 4 cards boots in
+  36 min 37 s on a 3,647-slab arena. 8 cards is unchanged at 17,005 slabs and stays the answer to
+  keep: nothing there measures 4-card throughput, and 4 cards gives up 10.7 GiB of cache per card
+  against 45.7. See the workspace note in `CHANGELOG.md`.

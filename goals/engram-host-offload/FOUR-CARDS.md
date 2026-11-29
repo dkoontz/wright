@@ -4,7 +4,55 @@ Handoff for one change: make the memory held back for recipe workspaces cover wh
 recipes actually ask for. That change is the only thing between Typhon and a working
 4-card DeepSeek-V4.1-Flash server.
 
-Status: not started. The work below is measured and specced. Nobody has written the code.
+Status: done, and it took two terms rather than the one specced here. 4 cards serves.
+
+## Result (2026-11-29)
+
+`31b9e12` added the measured term this document speccs. It removed the 18-second refusal
+and the arena appeared at the predicted 3,966 slabs, and the start then died one phase
+later, in the recipe loads:
+
+```
+load recipe ds41_ffn_paged_T1024: synDeviceMalloc(g_dev, size, 0, 0, &c->ws) failed: status=26
+```
+
+The reserve's room has to hold four things after `attach` cuts the arena, in this order:
+the step table buffer (41.8 MiB, the same at both card counts), the vision tower's buffers
+(245.2 MiB, already a term), what each recipe's load mallocs, and one workspace. This
+document counted the last one only. At 8 ranks the context term happens to exceed the
+largest ask by 1,011 MiB, and that accident is where the step table and the loads' data
+have been living. At 4 ranks the measured term equals the ask exactly, so those two had
+nothing: the 3,434 MiB workspace met 1,678 MiB of free card.
+
+What the loads take is 849.9 MiB at 4 ranks and 849.9 MiB at 8 — a property of the recipe
+set, not of the rank count — so `RECIPE_DATA_RESERVE` states it flat and the term became
+`ask + step table + RECIPE_DATA_RESERVE`. `31b9e12` and `e7772b0`.
+
+| Card count | Held back | Arena | Result |
+|---|---|---|---|
+| 8 | 3,392 MiB (context term still wins; the measured one is 3,273) | 17,005 slabs, unchanged | serves, ready in 31 min 57 s |
+| 4 | 4,326 MiB (measured term wins) | 3,647 slabs, 319 fewer than 3,966 | serves, ready in 36 min 37 s |
+
+Both answered a chat completion; `scripts/check_server.py` passed 7 and failed 0 against 4
+cards; a two-turn recall and a 600-token decode both worked. 2 cards still refuses before
+the loader on the weights, 143 GiB per card against 95 free.
+
+Three arena sizes for one build, which is the arithmetic of the two terms: 3,981 slabs as
+it was before this work, 3,966 with the ask alone as the term (15 fewer, as this document
+predicted), 3,647 with the step table and the loads' data added (319 fewer).
+
+One figure here was wrong: the 8-card "largest ask 2,325 MiB" is 2,381 MiB. The probe that
+reported 2,325 charged the card too little, the fault this whole investigation kept hitting
+— a probe that does not charge the card the way a boot does reports slack a boot does not
+have.
+`/tmp/wstest.py` on Typhon is the probe that agrees with the boot: it mallocs the weight
+bytes and a filler to the free memory the boot had, and reports `FITS: N slabs, M recipes,
+X MiB free at the end` in about a minute. Use that, not `full4.py`, for any question about
+whether a build fits.
+
+Open risk this leaves: an 8-card build ends its recipe loads with 15.9 MiB free of a 95
+GiB card. It has no margin of the kind 4 cards just got, so the next graph that grows its
+recipe data there fails at the load, not at the arena.
 
 ## The finding in one paragraph
 
@@ -18,7 +66,7 @@ against 381 MiB at 8. The memory kept back for workspaces is the same 3,392 MiB 
 both, because it grows with the context and never with the card count. The build is
 42 MiB short. That is 0.04% of a card, and 15 of the 3,981 slabs its cache holds.
 
-## State now
+## State before the change (historical; see Result above)
 
 | Card count | Result |
 |---|---|
@@ -220,6 +268,16 @@ ssh dkoontz@typhon.lan 'cd ~/inference/wright-vision/ds4.1 && WRIGHT_RANKS=4 ./s
 ```
 
 ## Tests to run
+
+All six ran on 2026-11-29 and all passed; the notes below record what each produced, so
+the next person can tell a re-run's result from a first run's.
+
+Step 2 changed: `/tmp/full4.py` charges the card too little and reports slack a boot does
+not have. Use `/tmp/wstest.py <ranks> <weight-bytes-per-card> <slabs|0> <free-GiB> [extra-MiB]
+dspark`, which agrees with the boot: 4 ranks `FITS: 3,595 slabs, 335 recipes, 854.5 MiB free
+at the end`, 8 ranks 17,005 slabs with 15.9 MiB free. Pass `0` for slabs to size the arena the
+way `attach` does. Weights per card: 76,884,668,978 bytes at 4 ranks (`14.29` GiB free before
+attach), 38,442,334,489 at 8 (`49.07`).
 
 Run them in this order. Each one protects something different, and step 3 is the one
 that can quietly damage the working deployment.
