@@ -1040,22 +1040,31 @@ class DeepSeekV41Gaudi:
         It is only the early look. ``_check_recipe_reserve`` measures every recipe once they are
         all compiled, so a family left out here cannot slip through: it would fail there instead
         of in a ``synDeviceMalloc`` that names no numbers.
+
+        Compiling a recipe grows the context's workspace to fit it, and that memory comes from the
+        same pool the arena is later cut from, so the workspace is given back afterwards. Left
+        allocated it was charged twice, once by the reserve and once off the free memory
+        ``attach`` measures, and on one card it cost the arena 913 slabs. The next recipe that
+        needs a workspace grows it back, and by then the reserve is what covers it.
         """
         room = self.text_workspace_reserve
-        for key, graph in self._moe_and_select_graphs().items():
-            try:
-                recipe = self.recipes.compile(graph)
-                ask = recipe.workspace
-            finally:
-                graph.destroy()
-            if ask > room:
-                raise MemoryError(
-                    f"{recipe.name} needs a {ask / 2**20:,.0f} MiB workspace, and {self.nranks} "
-                    f"ranks of this build leave only {room / 2**20:,.0f} MiB kept out of the "
-                    f"cache for the recipe workspaces. Each rank holds "
-                    f"{self.d.expert} of each expert's width; more ranks make that workspace "
-                    f"smaller"
-                )
+        try:
+            for graph in self._moe_and_select_graphs().values():
+                try:
+                    recipe = self.recipes.compile(graph)
+                    ask = recipe.workspace
+                finally:
+                    graph.destroy()
+                if ask > room:
+                    raise MemoryError(
+                        f"{recipe.name} needs a {ask / 2**20:,.0f} MiB workspace, and "
+                        f"{self.nranks} ranks of this build leave only "
+                        f"{room / 2**20:,.0f} MiB kept out of the cache for the recipe "
+                        f"workspaces. Each rank holds {self.d.expert} of each expert's width; "
+                        f"more ranks make that workspace smaller"
+                    )
+        finally:
+            self.device.check(self.device.lib.rg_workspace_release(), "release the workspace")
 
     def _check_recipe_reserve(self) -> None:
         """Refuse a build whose recipes need more workspace than this model keeps out of the KV

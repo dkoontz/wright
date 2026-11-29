@@ -408,6 +408,17 @@ static int grow_workspace(Context* c, uint64_t size) {
     return 0;
 }
 
+// Give back the current context's workspace, so that the memory a probe of recipe sizes needed is
+// free again for what comes next. The next recipe that wants a workspace grows it back, here or at
+// rg_launch, and a recipe already loaded is unaffected: the pointer travels with each launch.
+RG_API int rg_workspace_release(void) {
+    CTX(c);
+    CHK(synStreamSynchronize(c->stream));
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (c->ws) { CHK(synDeviceFree(g_dev, c->ws, 0)); c->ws = c->ws_size = 0; }
+    return 0;
+}
+
 // The current context's workspace grows to fit the recipe here, while the model loads, so that the cache sizing
 // that follows sees the memory it takes.
 int rg_register_recipe(synRecipeHandle h, const std::vector<std::string>& persistent) {

@@ -267,6 +267,10 @@ class DryLib:
     def rg_recipe_workspace(self, r: int) -> int:
         return 0
 
+    def rg_workspace_release(self) -> int:
+        self._call(("workspace_release",))
+        return 0
+
     def rg_slot(self, r: int, name: bytes) -> int:
         try:
             return self._recipes[r].persistent.index(name.decode())
