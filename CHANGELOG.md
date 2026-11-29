@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- **DeepSeek-V4.1-Flash keeps room for what its recipe LOADS take, not only the workspace.** The entry
+  below said 4 cards "should serve" after its measured term. The boot went further than any build had
+  got: it built its arena at 3,966 slabs, then died in
+  `load recipe ds41_ffn_paged_T1024: synDeviceMalloc(g_dev, size, 0, 0, &c->ws) failed: status=26
+  (Generic failure)`. The arena and the workspace come from one pool, and the held-back memory has to
+  hold four things after `attach` cuts that arena: the step table buffer (`attach`'s `self.table`,
+  41.8 MiB, the same at 4 and 8 ranks), the vision tower's buffers (already a term, 245.2 MiB), what
+  each recipe's load mallocs, and one workspace. The reserve counted the second and the fourth. The
+  loads' data is the whole build's load cost less the largest workspace they asked for, measured on a
+  200-slab arena so the arena is out of the way (`/tmp/preflight.py <ranks> 23.0`): 4,283.8 - 3,433.9
+  = 849.9 MiB at 4 ranks, 3,231.1 - 2,381.2 = 849.9 MiB at 8. It is a property of the recipe set, so
+  `RECIPE_DATA_RESERVE` states it flat, and the term it joins adds the step table through
+  `_step_table_bytes`, which `attach` now mallocs by the same figure. The whole term is 0 until the
+  preflight records an ask, so a build that measured nothing keeps the figure the floor and the context
+  give, byte for byte, and `_check_vision_reserve` — which runs before any recipe is compiled — is
+  unaffected.
+
+  **4 ranks: 3,434 + 42 + 850 = 4,326 MiB held back** (was 3,434), over the 3,392 MiB context term, so
+  the arena gives up 892 MiB — 319 slabs of the 2.80 MiB each. In one and the same probe run, the same
+  free memory with the ask alone as the term cuts 3,914 slabs and this cuts 3,595, and
+  `FITS: 3,595 slabs, 335 recipes, 854.5 MiB free at the end`. A boot that made 3,966 will make about
+  3,647, and 8 sequences at 262,144 tokens need 1,663 of those slabs.
+  **8 ranks: 2,381 + 42 + 850 = 3,273 MiB** (held back: still 3,392, the context term), under it, so
+  **8 cards cost nothing** and keeps all 17,005 slabs; the probe at that slab count repeats what it
+  already reported, 15.9 MiB free at the end. Keep `RECIPE_DATA_RESERVE` at or below ~970 MiB or 8 ranks
+  start paying for it. That 15.9 MiB is the finding of this work and not its subject: an 8-card build
+  ends its recipe loads with 15.9 MiB free of a 95 GiB card, so it has no margin of the kind this adds,
+  and the next graph that grows its recipe data there will fail at the load rather than at the arena.
+  `WORKSPACE_RESERVE` is unchanged, and so is the 8-card path. Supersedes the 4-card verdict below.
+  Tested by `tests/test_ds41_recipe_workspace_reserve.py`, no card: both card counts' figures, the
+  recorded-zero build, and a check that refuses a `RECIPE_DATA_RESERVE` wide enough to reach 8 ranks.
+
 - **DeepSeek-V4.1-Flash keeps room in its cache arena for what its recipes actually ask.**
   `text_workspace_reserve` had two terms — a 3 GiB floor and one that grows with the context — and
   neither contains the rank count, so the same 3,392 MiB was kept back at 8 cards and at 4. The
