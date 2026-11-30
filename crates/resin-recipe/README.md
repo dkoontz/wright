@@ -51,6 +51,13 @@ value the parser could not read must not reach the client. `take_warning` names 
 was dropped, and HTTP serving logs it against the request. A grammar that keeps no
 such promise returns the parse error, and the request fails.
 
+A tool name must be writable in the tag: letters, digits, `_`, `-`, `.` and `:`.
+Anything else ends the block before the call is announced, so a name the model
+invented never reaches the client and never returns in the next prompt as its own
+example. For the same reason the renderer writes a name or parameter key that holds
+any other character with `_` in place of that character. The official renderer
+writes the raw text and produces a tag that no parser can read back.
+
 Python's `get_native_recipe(name, tokenizer_or_processor)` factory returns the
 common `NativeRecipe`, implementing the structural `Recipe` protocol. See the
 [Python API example](../../RESIN.md#modal-http-endpoints) for construction,

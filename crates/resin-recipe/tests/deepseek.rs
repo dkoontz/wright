@@ -227,6 +227,66 @@ fn abandoned_markup_names_the_pending_text() {
 }
 
 #[test]
+fn impossible_tool_name_is_not_announced() {
+    // The model merged the parameter tag into the invoke tag. The name it produced
+    // cannot be a function name, so no call reaches the client and the turn ends.
+    let mut response =
+        ids("\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"command\" string=\"true\">");
+    response.extend(spelled("cd /tmp"));
+    response.extend(ids("\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"));
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(semantic(&events), (String::new(), String::new(), vec![]));
+    let warning = parser.take_warning().expect("a degraded parse warns");
+    assert!(warning.contains("command"), "{warning}");
+}
+
+#[test]
+fn namespaced_tool_names_are_announced() {
+    let response = ids(
+        "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"repo::read\">\n<｜DSML｜ parameter name=\"path\" string=\"true\">a.rs</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+    );
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(
+        semantic(&events).2,
+        vec![("repo::read".to_owned(), json!({"path": "a.rs"}))]
+    );
+}
+
+#[test]
+fn rendered_tool_calls_cannot_break_a_tag() {
+    // A name or key that holds a quote would end the attribute early, so the prompt
+    // would teach the model a broken tag. Both are written with `_` instead.
+    let prompt = DeepSeekV41Recipe::default()
+        .render(&json!({
+            "messages": [
+                {"role": "user", "content": "run it"},
+                {"role": "assistant", "content": "", "tool_calls": [{
+                    "id": "call_0",
+                    "function": {
+                        "name": "command\" string=\"true",
+                        "arguments": {"a\"b": "x"}
+                    }
+                }]},
+                {"role": "tool", "tool_call_id": "call_0", "content": "no"},
+                {"role": "user", "content": "again"}
+            ]
+        }))
+        .unwrap();
+    let text = prompt.rendered_text();
+    assert!(
+        text.contains("<｜DSML｜ invoke name=\"command__string__true\">"),
+        "{text}"
+    );
+    assert!(
+        text.contains("<｜DSML｜ parameter name=\"a_b\" string=\"true\">x"),
+        "{text}"
+    );
+}
+
+#[test]
 fn tool_events_arrive_before_eos() {
     let mut parser = parser(false);
     let events = parser.semantic_feed(&ids("\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n<｜DSML｜ parameter name=\"q\" string=\"true\">value")).unwrap();

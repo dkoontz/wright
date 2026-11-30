@@ -1,4 +1,4 @@
-use super::{BOS, DSML, EOS, TAGS, THINKING_END, THINKING_START};
+use super::{BOS, DSML, EOS, TAGS, THINKING_END, THINKING_START, writable_name};
 use crate::parser::{EventSink, Grammar, Parser, tokens};
 use crate::{AttributedText, Decoder, Error, Event, FinishReason};
 use std::collections::HashSet;
@@ -355,6 +355,17 @@ impl DeepSeekV41Grammar {
                     let (text, found) = self.buffer.until(&Marker::plain("\">"));
                     self.name.push_str(&text);
                     if !found {
+                        break;
+                    }
+                    if !writable_name(&self.name) {
+                        // A name that cannot be one means the model wrote something else
+                        // where a name belongs. Announce nothing: a nonsense name would
+                        // reach the client and come back in the next prompt.
+                        self.warning = Some(format!(
+                            "DeepSeek wrote a tool name that cannot be one, {:?}; the response ends there",
+                            std::mem::take(&mut self.name)
+                        ));
+                        self.abandon(events);
                         break;
                     }
                     events.push(Event::ToolCallStart {

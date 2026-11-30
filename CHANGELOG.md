@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **A tool name the model invented never reaches the client, and never comes back as an example.** The
+  session above showed a second-order effect: the model merged a parameter tag into an invoke tag and
+  wrote `invoke name="command" string="true"`, the parser copied `command" string="true` into the call
+  name, and the next request rendered that call back into the prompt as
+  `<｜DSML｜ invoke name="command" string="true">` — the exact broken shape. The model then repeated it at
+  19:04:02, 19:04:25 and 19:04:29. A name must now be writable in the tag: letters, digits, `_`, `-`,
+  `.` or `:`, and not empty. Anything else ends the block before the call is announced, so the parse
+  warning names the name and the client sees no call. The renderer writes a name or parameter key
+  that holds any other character with `_` in place of that character, so a previous call can never
+  break the tag it is written into; the official renderer writes the raw text and produces a tag no
+  parser can read back, which is the one place this deliberately leaves the oracle. The fuzz prompt
+  comparison is unaffected because its adapter renames parameter keys to `arg_N`.
+
 - **The DeepSeek DSML parser accepts the tool markup the model actually writes.** A served request
   died with `DeepSeek emitted malformed DSML tool markup` and a 500 whenever the model deviated from
   the one spelling the grammar allowed. The official DeepSeek parser, the package this repository

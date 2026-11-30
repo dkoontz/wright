@@ -188,6 +188,27 @@ fn render_tools(prompt: &mut Prompt, tools: &[Value]) -> Result<(), Error> {
     Ok(())
 }
 
+/// A character that can stand inside a DSML name attribute without ending it.
+fn name_char(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '-' | '.' | ':')
+}
+
+/// Whether a name can be written in a tag, so the grammar will read it back.
+pub(crate) fn writable_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(name_char)
+}
+
+/// The same name with the characters that would break a tag replaced by `_`.
+fn sanitised_name(name: &str) -> String {
+    name.chars()
+        .map(
+            |character| {
+                if name_char(character) { character } else { '_' }
+            },
+        )
+        .collect()
+}
+
 fn tag(prompt: &mut Prompt, prefix: &str, suffix: &str) {
     prompt.text(prefix);
     prompt.special(DSML);
@@ -206,7 +227,7 @@ fn render_tool_calls(prompt: &mut Prompt, calls: &[Value]) -> Result<(), Error> 
             .as_str()
             .ok_or_else(|| Error::new("tool call name must be a string"))?;
         tag(prompt, "<", &format!("{invoke} name=\""));
-        prompt.text(name);
+        prompt.text(sanitised_name(name));
         prompt.text("\">\n");
         let original = &function["arguments"];
         let mut arguments = original.clone();
@@ -225,7 +246,7 @@ fn render_tool_calls(prompt: &mut Prompt, calls: &[Value]) -> Result<(), Error> 
                 prompt.text("\n");
             }
             tag(prompt, "<", &format!("{parameter} name=\""));
-            prompt.text(key);
+            prompt.text(sanitised_name(key));
             prompt.text(if value.is_string() {
                 "\" string=\"true\">"
             } else {
