@@ -55,6 +55,12 @@ fn ids(text: &str) -> Vec<u32> {
     ids
 }
 
+/// Delimiter spellings as ordinary bytes, which is what a model writes when it
+/// copies the spelling instead of the control token.
+fn spelled(text: &str) -> Vec<u32> {
+    text.bytes().map(u32::from).collect()
+}
+
 fn parser(thinking: bool) -> DeepSeekV41Parser {
     DeepSeekV41Parser::new(TOKENS, Box::<ByteDecoder>::default(), &[], thinking).unwrap()
 }
@@ -147,6 +153,75 @@ fn partial_marker_and_unicode_flush_when_generation_is_truncated() {
     assert!(events.is_empty());
     events.extend(parser.semantic_finish(FinishReason::Length).unwrap());
     assert_eq!(semantic(&events).1, "�");
+}
+
+#[test]
+fn spelled_delimiters_parse_inside_a_tool_block() {
+    // A real control token opens the block. Every later delimiter is spelled out,
+    // which the printed format allows but the parser used to refuse.
+    let mut response = ids("\n\n<｜DSML｜ calls>\n");
+    response.extend(spelled(
+        "<｜DSML｜ invoke name=\"weather\">\n<｜DSML｜ parameter name=\"location\" string=\"true\">東京</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+    ));
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(
+        semantic(&events).2,
+        vec![("weather".to_owned(), json!({"location": "東京"}))]
+    );
+}
+
+#[test]
+fn tag_names_need_no_space_after_a_delimiter() {
+    let mut response = ids(
+        "\n\n<｜DSML｜ calls>\n<｜DSML｜invoke name=\"clock\">\n<｜DSML｜parameter name=\"q\" string=\"true\">x</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜calls>",
+    );
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(
+        semantic(&events).2,
+        vec![("clock".to_owned(), json!({"q": "x"}))]
+    );
+}
+
+#[test]
+fn string_attribute_accepts_any_capitalisation() {
+    let mut response = ids(
+        "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n<｜DSML｜ parameter name=\"q\" string=\"True\">x</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"n\" string=\"FALSE\">2</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+    );
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(
+        semantic(&events).2,
+        vec![("f".to_owned(), json!({"q": "x", "n": 2}))]
+    );
+}
+
+#[test]
+fn parameter_tag_allows_space_before_its_close() {
+    let mut response = ids(
+        "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n<｜DSML｜ parameter name=\"q\" string=\"true\" >x</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+    );
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(
+        semantic(&events).2,
+        vec![("f".to_owned(), json!({"q": "x"}))]
+    );
+}
+
+#[test]
+fn malformed_markup_names_the_pending_text() {
+    let mut parser = parser(false);
+    let mut response = ids("\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n");
+    response.extend(spelled("<｜DSML｜ bogus"));
+    let error = parser.semantic_feed(&response).unwrap_err().to_string();
+    assert!(error.contains("malformed DSML"), "{error}");
+    assert!(error.contains("bogus"), "{error}");
 }
 
 #[test]

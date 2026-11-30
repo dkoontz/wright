@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **The DeepSeek DSML parser accepts the tool markup the model actually writes.** A served request
+  died with `DeepSeek emitted malformed DSML tool markup` and a 500 whenever the model deviated from
+  the one spelling the grammar allowed. The official DeepSeek parser, the package this repository
+  already uses as its oracle, accepts all four of these, and vLLM served them without a fault:
+  a delimiter spelled as ordinary text, no space after it (`<｜DSML｜parameter`), a capitalised
+  `string` attribute (`string="True"`), and a space before a tag's closing bracket
+  (`string="true" >`). 32 of 1,903 chat requests on Typhon failed this way, at 18 to 30 generated
+  tokens, so the client lost an otherwise good answer. Inside a tool block the parser now matches
+  every delimiter by its spelling, takes an optional space after it, reads the `string` attribute
+  without regard to case, and allows whitespace before the parameter tag's `>`. The block opener
+  still needs a real control token, so ordinary text that prints the syntax stays content. The
+  error now names the pending bytes, which is what the next failure needs. `scripts/check_dsml.py`
+  asks a served model for the spaced tag: it fails against the old parser and passes against this
+  one.
+
 - **DeepSeek-V4.1-Flash keeps room for what its recipe LOADS take, not only the workspace.** The entry
   below said 4 cards "should serve" after its measured term. The boot went further than any build had
   got: it built its arena at 3,966 slabs, then died in

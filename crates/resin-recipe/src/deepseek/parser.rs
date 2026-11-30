@@ -17,29 +17,36 @@ enum Stage {
     Arguments,
     ParameterName,
     ParameterAttribute,
+    ParameterTagClose { string: bool },
     ParameterValue { string: bool },
     Done,
 }
 
-/// A marker whose DSML segment must originate in a real control token.
+/// A marker in the decoded text. The block opener must come from a real control
+/// token; every marker inside a block is matched by its spelling, because a model
+/// may write the delimiter as text and the official DeepSeek parser accepts that.
 struct Marker {
     text: String,
-    special: Vec<bool>,
+    /// Bytes that must come from a control token, when this marker needs them.
+    special: Option<Vec<bool>>,
 }
 
 impl Marker {
     fn plain(text: &str) -> Self {
         Self {
             text: text.to_owned(),
-            special: vec![false; text.len()],
+            special: None,
         }
     }
 
-    fn dsml(before: &str, after: &str) -> Self {
+    fn control(before: &str, after: &str) -> Self {
         let text = format!("{before}{DSML}{after}");
         let mut special = vec![false; text.len()];
         special[before.len()..before.len() + DSML.len()].fill(true);
-        Self { text, special }
+        Self {
+            text,
+            special: Some(special),
+        }
     }
 }
 
@@ -69,30 +76,60 @@ impl Buffer {
     }
 
     fn matches(&self, at: usize, marker: &Marker, length: usize) -> bool {
-        self.text.as_bytes().get(at..at + length) == Some(&marker.text.as_bytes()[..length])
-            && self.special.get(at..at + length) == Some(&marker.special[..length])
+        if self.text.as_bytes().get(at..at + length) != Some(&marker.text.as_bytes()[..length]) {
+            return false;
+        }
+        match &marker.special {
+            None => true,
+            Some(special) => self.special.get(at..at + length) == Some(&special[..length]),
+        }
     }
 
-    /// Return stable text before a marker, consuming a complete marker if found.
-    fn until(&mut self, marker: &Marker) -> (AttributedText, bool) {
-        let mut offset = 0;
-        while let Some(at) = self.text[offset..].find(&marker.text) {
-            let at = offset + at;
-            if self.matches(at, marker, marker.text.len()) {
-                let text = self.take(at);
-                self.take(marker.text.len());
-                return (text, true);
+    /// Return stable text before the earliest marker, consuming it if found.
+    fn until_any(&mut self, markers: &[Marker]) -> (AttributedText, bool) {
+        let whole = markers
+            .iter()
+            .map(|marker| marker.text.len())
+            .max()
+            .unwrap_or(0);
+        let mut earliest: Option<usize> = None;
+        for marker in markers {
+            let mut offset = 0;
+            while let Some(at) = self.text[offset..].find(&marker.text) {
+                let at = offset + at;
+                if self.matches(at, marker, marker.text.len()) {
+                    earliest = Some(earliest.map_or(at, |best| best.min(at)));
+                    break;
+                }
+                offset = at + self.text[at..].chars().next().unwrap().len_utf8();
             }
-            offset = at + self.text[at..].chars().next().unwrap().len_utf8();
         }
-        let held = (1..=self.text.len().min(marker.text.len() - 1))
+        if let Some(at) = earliest {
+            let text = self.take(at);
+            let length = markers
+                .iter()
+                .filter(|marker| self.matches(0, marker, marker.text.len()))
+                .map(|marker| marker.text.len())
+                .max()
+                .unwrap_or(0);
+            self.take(length);
+            return (text, true);
+        }
+        let held = (1..=self.text.len().min(whole.saturating_sub(1)))
             .rev()
             .find(|&length| {
                 let start = self.text.len() - length;
-                self.text.is_char_boundary(start) && self.matches(start, marker, length)
+                self.text.is_char_boundary(start)
+                    && markers.iter().any(|marker| {
+                        length < marker.text.len() && self.matches(start, marker, length)
+                    })
             })
             .unwrap_or(0);
         (self.take(self.text.len() - held), false)
+    }
+
+    fn until(&mut self, marker: &Marker) -> (AttributedText, bool) {
+        self.until_any(std::slice::from_ref(marker))
     }
 
     fn skip_whitespace(&mut self) {
@@ -118,7 +155,19 @@ impl Buffer {
         }) {
             return Ok(None);
         }
-        Err(Error::new("DeepSeek emitted malformed DSML tool markup"))
+        Err(Error::new(format!(
+            "DeepSeek emitted malformed DSML tool markup near {:?}",
+            self.preview()
+        )))
+    }
+
+    /// The pending bytes, cut and escaped, for an error message.
+    fn preview(&self) -> String {
+        let mut text: String = self.text.chars().take(48).collect();
+        if text.len() < self.text.len() {
+            text.push('…');
+        }
+        text
     }
 }
 
@@ -131,6 +180,7 @@ pub struct DeepSeekV41Grammar {
     name: String,
     parameter_name: String,
     parameter_names: HashSet<String>,
+    attribute: String,
     tool_index: usize,
     first_parameter: bool,
     ended: bool,
@@ -169,6 +219,7 @@ impl DeepSeekV41Parser {
                 name: String::new(),
                 parameter_name: String::new(),
                 parameter_names: HashSet::new(),
+                attribute: String::new(),
                 tool_index: 0,
                 first_parameter: true,
                 ended: false,
@@ -208,7 +259,7 @@ impl DeepSeekV41Grammar {
                 Stage::Content => {
                     let (text, found) = self
                         .buffer
-                        .until(&Marker::dsml("\n\n<", &format!("{calls}>")));
+                        .until(&Marker::control("\n\n<", &format!("{calls}>")));
                     if !text.is_empty() {
                         events.text(text, false);
                     }
@@ -219,12 +270,15 @@ impl DeepSeekV41Grammar {
                 }
                 Stage::Calls => {
                     self.buffer.skip_whitespace();
+                    let bare = invoke.trim_start();
                     match self.buffer.expect(&[
-                        Marker::dsml("<", &format!("{invoke} name=\"")),
-                        Marker::dsml("</", &format!("{calls}>")),
+                        Marker::plain(&format!("<{DSML}{invoke} name=\"")),
+                        Marker::plain(&format!("<{DSML}{bare} name=\"")),
+                        Marker::plain(&format!("</{DSML}{calls}>")),
+                        Marker::plain(&format!("</{DSML}{}>", calls.trim_start())),
                     ])? {
                         None => break,
-                        Some(0) => {
+                        Some(0 | 1) => {
                             self.stage = Stage::Name;
                         }
                         Some(_) => {
@@ -250,12 +304,15 @@ impl DeepSeekV41Grammar {
                 }
                 Stage::Arguments => {
                     self.buffer.skip_whitespace();
+                    let bare = parameter.trim_start();
                     match self.buffer.expect(&[
-                        Marker::dsml("<", &format!("{parameter} name=\"")),
-                        Marker::dsml("</", &format!("{invoke}>")),
+                        Marker::plain(&format!("<{DSML}{parameter} name=\"")),
+                        Marker::plain(&format!("<{DSML}{bare} name=\"")),
+                        Marker::plain(&format!("</{DSML}{invoke}>")),
+                        Marker::plain(&format!("</{DSML}{}>", invoke.trim_start())),
                     ])? {
                         None => break,
-                        Some(0) => {
+                        Some(0 | 1) => {
                             self.stage = Stage::ParameterName;
                         }
                         Some(_) => {
@@ -287,13 +344,29 @@ impl DeepSeekV41Grammar {
                     self.stage = Stage::ParameterAttribute;
                 }
                 Stage::ParameterAttribute => {
-                    match self
-                        .buffer
-                        .expect(&[Marker::plain("true\">"), Marker::plain("false\">")])?
-                    {
+                    let (text, found) = self.buffer.until(&Marker::plain("\""));
+                    self.attribute.push_str(&text);
+                    if !found {
+                        break;
+                    }
+                    let string = match self.attribute.to_ascii_lowercase().as_str() {
+                        "true" => true,
+                        "false" => false,
+                        _ => {
+                            return Err(Error::new(format!(
+                                "DeepSeek emitted an unexpected tool parameter attribute {:?}",
+                                std::mem::take(&mut self.attribute)
+                            )));
+                        }
+                    };
+                    self.attribute.clear();
+                    self.stage = Stage::ParameterTagClose { string };
+                }
+                Stage::ParameterTagClose { string } => {
+                    self.buffer.skip_whitespace();
+                    match self.buffer.expect(&[Marker::plain(">")])? {
                         None => break,
-                        Some(index) => {
-                            let string = index == 0;
+                        Some(_) => {
                             if string {
                                 self.argument("\"".into(), events);
                             }
@@ -302,9 +375,10 @@ impl DeepSeekV41Grammar {
                     }
                 }
                 Stage::ParameterValue { string } => {
-                    let (text, found) = self
-                        .buffer
-                        .until(&Marker::dsml("</", &format!("{parameter}>")));
+                    let (text, found) = self.buffer.until_any(&[
+                        Marker::plain(&format!("</{DSML}{parameter}>")),
+                        Marker::plain(&format!("</{DSML}{}>", parameter.trim_start())),
+                    ]);
                     let text = if string {
                         let quoted = serde_json::to_string(&text.text).unwrap();
                         quoted[1..quoted.len() - 1].to_owned()
