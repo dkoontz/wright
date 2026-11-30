@@ -36,6 +36,14 @@ malformed UTF-8 and tool truncation remain covered. Comparison preserves part
 order, joins adjacent deltas, compares JSON values, and ignores generated tool
 IDs and JSON spacing. Explicit unit tests cover malformed/out-of-domain grammar.
 
+A model may write the DeepSeek DSML delimiter as a control token or as ordinary
+text. One DeepSeek comparison feeds both spellings of the invoke, parameter and
+closing-call delimiters, because the official parser and the native grammar read
+the same call from each. The block opener and a value close stay control tokens:
+a printed opener remains content, and neither parser ends a string value on a
+spelled close. A spelled invoke close drops the next call in the official parser,
+so the native grammar covers that spelling in its own unit tests.
+
 All reference libraries/templates are dev-only. See `references/README.md` and
 `templates/README.md` for pinned sources and licenses. Larger model-specific
 fixtures test template options without adding custom fuzz engines per model.

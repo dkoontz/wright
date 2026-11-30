@@ -81,8 +81,14 @@ class DeepSeekV41Adapter:
         self.oracles = (("deepseek-recipe", self.oracle),)
 
     @classmethod
-    def fragments(cls, case, *, terminal=True):
+    def fragments(cls, case, *, terminal=True, spelled=frozenset()):
         calls, invoke, parameter = cls.tag_names
+
+        def marker(name):
+            # A model may write the delimiter as text, so `spelled` names the
+            # markers that arrive as ordinary bytes instead of the control token.
+            yield (name not in spelled), "｜DSML｜"
+
         # One DeepSeek assistant turn has reasoning, then answer, then calls.
         # Reorder the common grammar cases into that model's legal sequence.
         # Non-newline guards avoid the newer official parser's newline trimming;
@@ -101,11 +107,13 @@ class DeepSeekV41Adapter:
         tools = [part.value for part in case.parts if part.kind == "tool"]
         if tools:
             yield False, "\n\n<"
+            # The block opener is never spelled: a printed opener stays content,
+            # in the native parser and by its own regression test.
             yield True, "｜DSML｜"
             yield False, f"{calls}>\n"
             for tool in tools:
                 yield False, "<"
-                yield True, "｜DSML｜"
+                yield from marker("invoke")
                 yield False, f'{invoke} name="{tool["name"]}">\n'
                 if not tool["args"]:
                     # The pinned template has one newline on either side of
@@ -113,7 +121,7 @@ class DeepSeekV41Adapter:
                     yield False, "\n"
                 for name, value in tool["args"].items():
                     yield False, "<"
-                    yield True, "｜DSML｜"
+                    yield from marker("parameter")
                     string = isinstance(value, str)
                     yield (
                         False,
@@ -124,20 +132,25 @@ class DeepSeekV41Adapter:
                         value if string else json.dumps(value, ensure_ascii=False),
                     )
                     yield False, "</"
+                    # A spelled value close is not in `spelled`: neither parser
+                    # ends a string value on it, so the arguments stay incomplete.
                     yield True, "｜DSML｜"
                     yield False, f"{parameter}>\n"
                 yield False, "</"
+                # The official parser drops a call when this close is spelled, so
+                # the comparison keeps it a control token; the native grammar
+                # accepts either spelling, which its own regressions cover.
                 yield True, "｜DSML｜"
                 yield False, f"{invoke}>\n"
             yield False, "</"
-            yield True, "｜DSML｜"
+            yield from marker("calls_end")
             yield False, f"{calls}>"
         if terminal:
             yield True, "<｜end▁of▁sentence｜>"
 
-    def encode(self, case, *, terminal=True):
+    def encode(self, case, *, terminal=True, spelled=frozenset()):
         result = []
-        for special, text in self.fragments(case, terminal=terminal):
+        for special, text in self.fragments(case, terminal=terminal, spelled=spelled):
             result.extend(
                 [self.ids[text]]
                 if special
@@ -262,7 +275,7 @@ class DeepSeekV41Adapter:
         ids = self.encode(case, terminal=False)
         return ids, 0, len(ids)
 
-    def oracle(self, case):
+    def oracle(self, case, *, spelled=frozenset()):
         converted = ChatCompletionRequest(
             {
                 "model": self.reference_model,
@@ -278,7 +291,11 @@ class DeepSeekV41Adapter:
             self.reference,
         )
         chunks = processor.push(InferenceChunk.ready())
-        chunks.extend(processor.push(InferenceChunk.tokens(self.encode(case)[:-1])))
+        chunks.extend(
+            processor.push(
+                InferenceChunk.tokens(self.encode(case, spelled=spelled)[:-1])
+            )
+        )
         chunks.extend(processor.push(InferenceChunk.finish(InferenceFinishReason.Stop)))
         chunks.extend(processor.finish())
         reasoning, text = "", ""

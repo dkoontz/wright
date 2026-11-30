@@ -245,6 +245,44 @@ def adapter(request):
     return ADAPTERS[request.param]()
 
 
+@pytest.fixture(scope="module")
+def deepseek():
+    return DeepSeekV41Adapter()
+
+
+# A served model writes the DSML delimiter as a control token or as ordinary text.
+# The block opener and a value close are absent: a printed opener stays content,
+# and neither parser ends a string value on a spelled close. A spelled invoke
+# close drops the next call in the official parser, so the native grammar covers
+# that spelling in its own regressions instead.
+SPELLED = (
+    frozenset(),
+    frozenset({"invoke"}),
+    frozenset({"parameter"}),
+    frozenset({"calls_end"}),
+    frozenset({"invoke", "parameter", "calls_end"}),
+)
+
+
+@FUZZ
+@given(st.lists(PARTS, min_size=1, max_size=4), TOOLS, CUTS, st.sampled_from(SPELLED))
+def test_deepseek_spelled_delimiters_match_the_reference(
+    deepseek, parts, tool, cuts, spelled
+):
+    case = deepseek.case(Case(tuple([*parts, tool])))
+    token_ids = deepseek.encode(case, spelled=spelled)
+    if spelled & {"invoke", "calls_end"}:
+        # Every generated case carries at least one tool, so these spellings apply.
+        assert token_ids != deepseek.encode(case)
+    assert_streams(
+        deepseek.parser,
+        token_ids,
+        deepseek.oracle(case, spelled=spelled),
+        cuts,
+    )
+    assert_chunk_invariance(deepseek.parser, token_ids, cuts)
+
+
 @FUZZ
 @given(st.lists(PARTS, min_size=1, max_size=5), TOOLS, CUTS, st.data())
 def test_reference_semantics_and_truncated_tools(adapter, parts, tool, cuts, data):
