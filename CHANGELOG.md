@@ -17,6 +17,20 @@
   asks a served model for the spaced tag: it fails against the old parser and passes against this
   one.
 
+- **A tool call the model breaks no longer costs the whole answer.** The entry above removed the four
+  spelling deviations, but a model can also drop a tag: on 2026-11-30 a 76-message request wrote
+  `<｜DSML｜ calls>`, then the shell command `bd blocked …` with no `<｜DSML｜ invoke>` tag at all, and
+  the parser failed the turn with `malformed DSML tool markup near "bd"`, four times in a row. The
+  official parser never fails there: it ends the block and keeps what it parsed. DeepSeek's grammar
+  now does the same. The open call keeps the parameters it already had, its arguments are closed so
+  they stay valid JSON (a value inside a string is closed too), the unreadable bytes are dropped, and
+  the rest of the turn is ignored, so the client gets a normal `stop` and the parser logs one warning
+  that names what it dropped. Text after a complete calls block is dropped the same way, which the
+  oracle also does. A turn that ends inside a tool block closes it instead of failing; ending inside
+  reasoning is still an error, because nothing of the answer exists yet. `scripts/check_dsml.py`
+  gained an `abandoned` case that shows the model a tagless call and must see no parser failure over
+  twelve samples; it failed on the first sample before this change.
+
 - **DeepSeek-V4.1-Flash keeps room for what its recipe LOADS take, not only the workspace.** The entry
   below said 4 cards "should serve" after its measured term. The boot went further than any build had
   got: it built its arena at 3,966 slabs, then died in

@@ -4,6 +4,7 @@ use common::SemanticParser;
 
 use resin_recipe::{
     AttributedText, Decoder, DeepSeekV41Parser, DeepSeekV41Tokens, Error, Event, FinishReason,
+    ResponseParser,
 };
 use serde_json::{Value, json};
 
@@ -215,13 +216,14 @@ fn parameter_tag_allows_space_before_its_close() {
 }
 
 #[test]
-fn malformed_markup_names_the_pending_text() {
+fn abandoned_markup_names_the_pending_text() {
     let mut parser = parser(false);
     let mut response = ids("\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n");
     response.extend(spelled("<｜DSML｜ bogus"));
-    let error = parser.semantic_feed(&response).unwrap_err().to_string();
-    assert!(error.contains("malformed DSML"), "{error}");
-    assert!(error.contains("bogus"), "{error}");
+    assert!(!parser.semantic_feed(&response).unwrap().is_empty());
+    let warning = parser.take_warning().expect("a degraded parse warns");
+    assert!(warning.contains("malformed tool block"), "{warning}");
+    assert!(warning.contains("bogus"), "{warning}");
 }
 
 #[test]
@@ -242,6 +244,76 @@ fn tool_events_arrive_before_eos() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn missing_parameter_tag_finishes_with_an_empty_call() {
+    // The model wrote the command where the parameter tag belongs. The call keeps
+    // the parameters it had (none), so its arguments stay valid JSON, and the
+    // response ends instead of failing.
+    let mut response = ids("\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"bash\">\n");
+    response.extend(spelled("bd blocked 2>&1"));
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(semantic(&events).2, vec![("bash".to_owned(), json!({}))]);
+    let warning = parser.take_warning().expect("a degraded parse warns");
+    assert!(warning.contains("bd blocked"), "{warning}");
+    assert!(
+        parser
+            .semantic_finish(FinishReason::Stop)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn unparseable_block_before_a_call_ends_quietly() {
+    let mut response = ids("\n\n<｜DSML｜ calls>\n");
+    response.extend(spelled("bd blocked 2>&1"));
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(semantic(&events), (String::new(), String::new(), vec![]));
+    assert!(parser.take_warning().is_some());
+}
+
+#[test]
+fn truncated_tool_block_closes_its_arguments() {
+    // End of turn inside a string value: close the string and the object, so the
+    // client reads valid JSON rather than the official parser's broken `{"command": "x`.
+    let mut response = ids(
+        "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"bash\">\n<｜DSML｜ parameter name=\"command\" string=\"true\">",
+    );
+    response.extend(spelled("bd blocked 2>&1"));
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(
+        semantic(&events).2,
+        vec![("bash".to_owned(), json!({"command": "bd blocked 2>&1"}))]
+    );
+    assert!(parser.take_warning().is_some());
+}
+
+#[test]
+fn text_after_the_calls_block_is_dropped() {
+    let mut response = ids(
+        "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n<｜DSML｜ parameter name=\"q\" string=\"true\">x</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+    );
+    response.extend(spelled(" trailing words"));
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(
+        semantic(&events),
+        (
+            String::new(),
+            String::new(),
+            vec![("f".to_owned(), json!({"q": "x"}))]
+        )
+    );
+    assert!(parser.take_warning().is_some());
 }
 
 #[test]

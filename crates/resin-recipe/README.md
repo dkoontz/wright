@@ -41,6 +41,13 @@ Inkling/Harmony/Qwen/Gemma/LFM commit validated calls at their closing marker;
 DeepSeek streams DSML calls and argument deltas as they arrive. Finalization does
 not invent complete arguments for an unfinished call.
 
+A format may also answer a turn whose markup it cannot parse. DeepSeek does, as the
+official parser does: the open call keeps the parameters already parsed, its
+arguments are closed so they stay valid JSON, the bytes that could not be read are
+dropped, and the rest of the turn is ignored. `take_warning` names what was dropped,
+and HTTP serving logs it against the request. A grammar that keeps no such promise
+returns the parse error, and the request fails.
+
 Python's `get_native_recipe(name, tokenizer_or_processor)` factory returns the
 common `NativeRecipe`, implementing the structural `Recipe` protocol. See the
 [Python API example](../../RESIN.md#modal-http-endpoints) for construction,

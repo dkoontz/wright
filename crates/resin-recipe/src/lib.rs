@@ -100,4 +100,8 @@ pub trait ResponseParser: Send {
 
     fn feed(&mut self, ids: &[u32]) -> Result<Vec<AttributedEvent>, Error>;
     fn finish(&mut self, reason: FinishReason) -> Result<Vec<AttributedEvent>, Error>;
+    /// A problem the grammar handled without failing. HTTP serving logs it.
+    fn take_warning(&mut self) -> Option<String> {
+        None
+    }
 }

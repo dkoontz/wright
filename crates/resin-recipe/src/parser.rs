@@ -26,6 +26,10 @@ pub trait Grammar: Send {
     fn ended(&self) -> bool {
         false
     }
+    /// A problem the grammar handled without failing, for the caller's log.
+    fn take_warning(&mut self) -> Option<String> {
+        None
+    }
     fn finish(&mut self, _reason: FinishReason, _events: &mut EventSink) -> Result<(), Error> {
         Ok(())
     }
@@ -120,6 +124,9 @@ impl<G: Grammar> ResponseParser for Parser<G> {
     }
     fn finish(&mut self, reason: FinishReason) -> Result<Vec<AttributedEvent>, Error> {
         self.finish_events(reason)
+    }
+    fn take_warning(&mut self) -> Option<String> {
+        self.grammar.take_warning()
     }
 }
 

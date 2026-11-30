@@ -17,9 +17,15 @@ enum Stage {
     Arguments,
     ParameterName,
     ParameterAttribute,
-    ParameterTagClose { string: bool },
-    ParameterValue { string: bool },
+    ParameterTagClose {
+        string: bool,
+    },
+    ParameterValue {
+        string: bool,
+    },
     Done,
+    /// A tool block could not be parsed. The rest of the turn is dropped.
+    Discard,
 }
 
 /// A marker in the decoded text. The block opener must come from a real control
@@ -181,6 +187,7 @@ pub struct DeepSeekV41Grammar {
     parameter_name: String,
     parameter_names: HashSet<String>,
     attribute: String,
+    warning: Option<String>,
     tool_index: usize,
     first_parameter: bool,
     ended: bool,
@@ -220,6 +227,7 @@ impl DeepSeekV41Parser {
                 parameter_name: String::new(),
                 parameter_names: HashSet::new(),
                 attribute: String::new(),
+                warning: None,
                 tool_index: 0,
                 first_parameter: true,
                 ended: false,
@@ -237,6 +245,46 @@ impl DeepSeekV41Grammar {
                 delta: text,
             });
         }
+    }
+
+    /// Whether the arguments of a started call are open, so they need closing.
+    fn call_open(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Arguments
+                | Stage::ParameterName
+                | Stage::ParameterAttribute
+                | Stage::ParameterTagClose { .. }
+                | Stage::ParameterValue { .. }
+        )
+    }
+
+    /// End a tool block the model made unparseable. Keep the parameters already
+    /// parsed, close the open call so its arguments stay valid JSON, drop the bytes
+    /// that could not be read, and wait for the turn to end. This is what the
+    /// official DeepSeek parser does: it never fails a response on bad tool markup.
+    fn abandon(&mut self, events: &mut EventSink) {
+        if matches!(self.stage, Stage::ParameterValue { string: true }) {
+            self.argument("\"".into(), events);
+        }
+        if self.call_open() {
+            self.argument("}".into(), events);
+        }
+        let pending = self.buffer.preview();
+        self.warning.get_or_insert_with(|| {
+            if pending.is_empty() {
+                "DeepSeek ended a tool block it could not finish; the response ends there".to_owned()
+            } else {
+                format!(
+                    "DeepSeek abandoned a malformed tool block near {pending:?}; the response ends there"
+                )
+            }
+        });
+        self.buffer.clear();
+        self.name.clear();
+        self.parameter_name.clear();
+        self.attribute.clear();
+        self.stage = Stage::Discard;
     }
 
     fn push(
@@ -271,17 +319,22 @@ impl DeepSeekV41Grammar {
                 Stage::Calls => {
                     self.buffer.skip_whitespace();
                     let bare = invoke.trim_start();
-                    match self.buffer.expect(&[
+                    let marker = self.buffer.expect(&[
                         Marker::plain(&format!("<{DSML}{invoke} name=\"")),
                         Marker::plain(&format!("<{DSML}{bare} name=\"")),
                         Marker::plain(&format!("</{DSML}{calls}>")),
                         Marker::plain(&format!("</{DSML}{}>", calls.trim_start())),
-                    ])? {
-                        None => break,
-                        Some(0 | 1) => {
+                    ]);
+                    match marker {
+                        Err(_) => {
+                            self.abandon(events);
+                            break;
+                        }
+                        Ok(None) => break,
+                        Ok(Some(0 | 1)) => {
                             self.stage = Stage::Name;
                         }
-                        Some(_) => {
+                        Ok(Some(_)) => {
                             self.stage = Stage::Done;
                         }
                     }
@@ -305,17 +358,22 @@ impl DeepSeekV41Grammar {
                 Stage::Arguments => {
                     self.buffer.skip_whitespace();
                     let bare = parameter.trim_start();
-                    match self.buffer.expect(&[
+                    let marker = self.buffer.expect(&[
                         Marker::plain(&format!("<{DSML}{parameter} name=\"")),
                         Marker::plain(&format!("<{DSML}{bare} name=\"")),
                         Marker::plain(&format!("</{DSML}{invoke}>")),
                         Marker::plain(&format!("</{DSML}{}>", invoke.trim_start())),
-                    ])? {
-                        None => break,
-                        Some(0 | 1) => {
+                    ]);
+                    match marker {
+                        Err(_) => {
+                            self.abandon(events);
+                            break;
+                        }
+                        Ok(None) => break,
+                        Ok(Some(0 | 1)) => {
                             self.stage = Stage::ParameterName;
                         }
-                        Some(_) => {
+                        Ok(Some(_)) => {
                             self.argument("}".into(), events);
                             self.tool_index += 1;
                             self.stage = Stage::Calls;
@@ -353,10 +411,8 @@ impl DeepSeekV41Grammar {
                         "true" => true,
                         "false" => false,
                         _ => {
-                            return Err(Error::new(format!(
-                                "DeepSeek emitted an unexpected tool parameter attribute {:?}",
-                                std::mem::take(&mut self.attribute)
-                            )));
+                            self.abandon(events);
+                            break;
                         }
                     };
                     self.attribute.clear();
@@ -364,9 +420,14 @@ impl DeepSeekV41Grammar {
                 }
                 Stage::ParameterTagClose { string } => {
                     self.buffer.skip_whitespace();
-                    match self.buffer.expect(&[Marker::plain(">")])? {
-                        None => break,
-                        Some(_) => {
+                    let marker = self.buffer.expect(&[Marker::plain(">")]);
+                    match marker {
+                        Err(_) => {
+                            self.abandon(events);
+                            break;
+                        }
+                        Ok(None) => break,
+                        Ok(Some(_)) => {
                             if string {
                                 self.argument("\"".into(), events);
                             }
@@ -396,8 +457,14 @@ impl DeepSeekV41Grammar {
                 }
                 Stage::Done => {
                     if !self.buffer.text.is_empty() {
-                        return Err(Error::new("DeepSeek emitted content after its tool calls"));
+                        // The official parser drops what follows the calls block.
+                        self.abandon(events);
+                        break;
                     }
+                    break;
+                }
+                Stage::Discard => {
+                    self.buffer.clear();
                     break;
                 }
             }
@@ -417,6 +484,9 @@ impl Grammar for DeepSeekV41Grammar {
     fn ended(&self) -> bool {
         self.ended
     }
+    fn take_warning(&mut self) -> Option<String> {
+        self.warning.take()
+    }
     fn text(&mut self, text: AttributedText, events: &mut EventSink) -> Result<(), Error> {
         self.push(text, false, events)
     }
@@ -429,14 +499,18 @@ impl Grammar for DeepSeekV41Grammar {
                         events.text(delta, false);
                     }
                 }
-                Stage::Done => {}
+                Stage::Done | Stage::Discard => {}
+                Stage::Reasoning => {
+                    return Err(Error::new("DeepSeek ended an incomplete reasoning block"));
+                }
                 _ => {
-                    return Err(Error::new(
-                        "DeepSeek ended an incomplete reasoning or tool-call block",
-                    ));
+                    // A turn that ends inside a tool block keeps what it parsed.
+                    self.abandon(events);
                 }
             }
             self.ended = true;
+        } else if self.stage == Stage::Discard {
+            // The turn is already over for this client; drop the rest of it.
         } else if id == self.tokens.thinking_end {
             if self.stage != Stage::Reasoning {
                 return Err(Error::new(

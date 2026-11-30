@@ -92,6 +92,14 @@ impl Parser {
         }
     }
 
+    /// A problem the grammar handled without failing, for the request's log.
+    fn take_warning(&self) -> Option<String> {
+        match self {
+            Self::Native(parser) => recipe::take_warning(parser),
+            Self::Python { .. } => None,
+        }
+    }
+
     fn finish(&self, reason: ParserFinishReason) -> PyResult<Vec<AttributedEvent>> {
         match self {
             Self::Native(parser) => recipe::finish(parser, reason),
@@ -797,6 +805,9 @@ fn process(
                     scores.push(score);
                 }
                 let events = request.parser.feed(&[token.token_id])?;
+                if let Some(warning) = request.parser.take_warning() {
+                    log::warn!(target: HTTP, "{}: {warning}", request.log_id);
+                }
                 for event in events {
                     request.parsed(event, &mut output)?;
                     if request.stops.stopped() {

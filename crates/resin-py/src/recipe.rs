@@ -317,6 +317,12 @@ pub(crate) fn finish(
         .map_err(recipe_error)
 }
 
+/// A problem the grammar's last `feed` handled without failing, for the caller's log.
+pub(crate) fn take_warning(parser: &SharedParser) -> Option<String> {
+    let mut parser = parser.lock().ok()?;
+    parser.take_warning()
+}
+
 fn parse_finish_reason(reason: &str) -> PyResult<FinishReason> {
     match reason {
         "stop" => Ok(FinishReason::Stop),
