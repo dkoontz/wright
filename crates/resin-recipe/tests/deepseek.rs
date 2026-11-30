@@ -297,6 +297,87 @@ fn truncated_tool_block_closes_its_arguments() {
 }
 
 #[test]
+fn unvalued_non_string_parameter_becomes_null() {
+    // The model opened a non-string parameter and ended the turn before any value.
+    // The key exists, so the value is `null` and the arguments still parse.
+    let mut response = ids(
+        "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"bash\">\n<｜DSML｜ parameter name=\"command\" string=\"false\">",
+    );
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(
+        semantic(&events).2,
+        vec![("bash".to_owned(), json!({"command": null}))]
+    );
+    assert!(parser.take_warning().is_some());
+}
+
+#[test]
+fn partial_non_string_value_is_held_until_its_tag_closes() {
+    // A non-string value reaches the client when its tag closes, so an interrupted
+    // value cannot leave the arguments half-written.
+    let open = ids(
+        "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"weather\">\n<｜DSML｜ parameter name=\"days\" string=\"false\">",
+    );
+    let mut parser = parser(false);
+    let mut events = parser.semantic_feed(&open).unwrap();
+    let args: String = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolCallArgumentsDelta { delta, .. } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(args, "{\"days\": ");
+    assert!(parser.semantic_feed(&spelled("[1, 2]")).unwrap().is_empty());
+    events.extend(
+        parser
+            .semantic_feed(&ids(
+                "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+            ))
+            .unwrap(),
+    );
+    assert_eq!(
+        semantic(&events).2,
+        vec![("weather".to_owned(), json!({"days": [1, 2]}))]
+    );
+}
+
+#[test]
+fn partial_non_string_value_that_ends_the_turn_becomes_null() {
+    let mut response = ids(
+        "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"weather\">\n<｜DSML｜ parameter name=\"days\" string=\"false\">",
+    );
+    response.extend(spelled("[1, 2"));
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(
+        semantic(&events).2,
+        vec![("weather".to_owned(), json!({"days": null}))]
+    );
+    assert!(parser.take_warning().is_some());
+}
+
+#[test]
+fn empty_string_value_is_quoted() {
+    let mut response = ids(
+        "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n<｜DSML｜ parameter name=\"q\" string=\"true\">",
+    );
+    response.extend(ids(
+        "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+    ));
+    response.push(TOKENS.eos);
+    let mut parser = parser(false);
+    let events = parser.semantic_feed(&response).unwrap();
+    assert_eq!(
+        semantic(&events).2,
+        vec![("f".to_owned(), json!({"q": ""}))]
+    );
+}
+
+#[test]
 fn text_after_the_calls_block_is_dropped() {
     let mut response = ids(
         "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n<｜DSML｜ parameter name=\"q\" string=\"true\">x</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",

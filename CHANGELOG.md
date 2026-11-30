@@ -31,6 +31,18 @@
   gained an `abandoned` case that shows the model a tagless call and must see no parser failure over
   twelve samples; it failed on the first sample before this change.
 
+  **A second session showed that "valid JSON" was not yet true.** On 18:10 the model opened
+  `<｜DSML｜ parameter name="command" string="false">`, wrote no value, and ended the turn, so the
+  parser closed `{"command": }` — closed, but not JSON — and pi answered `Invalid arguments … not
+  valid JSON`, which sent the model into a loop of empty `cd …; true` calls until the user aborted.
+  A non-string value is now held until its tag closes, so an interrupted member never reaches the
+  client: its key is written with its value, a value that does not parse is written as `null`, and
+  a member whose tag never closed is not written at all. String arguments still stream as they
+  arrive. The same `null` closes an open non-string tag at the end of a turn. The observable change
+  for clients is that a non-string argument arrives when its tag closes rather than token by token,
+  and that every `tool_calls[].function.arguments` string now parses as JSON, which the unit tests
+  and `scripts/check_dsml.py` assert.
+
 - **DeepSeek-V4.1-Flash keeps room for what its recipe LOADS take, not only the workspace.** The entry
   below said 4 cards "should serve" after its measured term. The boot went further than any build had
   got: it built its arena at 3,966 slabs, then died in

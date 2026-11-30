@@ -38,15 +38,18 @@ buffered text, including truncated UTF-8; finalization is idempotent. A shared
 `TokenizerDecoder` retains the tokenizer's rolling decode context. Control IDs,
 not printable text, drive model grammar. Tool behavior follows the format:
 Inkling/Harmony/Qwen/Gemma/LFM commit validated calls at their closing marker;
-DeepSeek streams DSML calls and argument deltas as they arrive. Finalization does
-not invent complete arguments for an unfinished call.
+DeepSeek streams a string argument as it arrives and writes a non-string value when
+its tag closes, so a member that is still open never reaches the client. Finalization
+does not invent complete arguments for an unfinished call.
 
 A format may also answer a turn whose markup it cannot parse. DeepSeek does, as the
 official parser does: the open call keeps the parameters already parsed, its
 arguments are closed so they stay valid JSON, the bytes that could not be read are
-dropped, and the rest of the turn is ignored. `take_warning` names what was dropped,
-and HTTP serving logs it against the request. A grammar that keeps no such promise
-returns the parse error, and the request fails.
+dropped, and the rest of the turn is ignored. A member whose value never arrived
+becomes `null`, and one whose value the model broke also becomes `null`, because a
+value the parser could not read must not reach the client. `take_warning` names what
+was dropped, and HTTP serving logs it against the request. A grammar that keeps no
+such promise returns the parse error, and the request fails.
 
 Python's `get_native_recipe(name, tokenizer_or_processor)` factory returns the
 common `NativeRecipe`, implementing the structural `Recipe` protocol. See the

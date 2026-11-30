@@ -20,9 +20,10 @@ enum Stage {
     ParameterTagClose {
         string: bool,
     },
-    ParameterValue {
-        string: bool,
-    },
+    /// A string value, streamed as it arrives.
+    ParameterValue,
+    /// A non-string value, held until its tag closes so it cannot be cut in half.
+    ParameterLiteral,
     Done,
     /// A tool block could not be parsed. The rest of the turn is dropped.
     Discard,
@@ -187,6 +188,7 @@ pub struct DeepSeekV41Grammar {
     parameter_name: String,
     parameter_names: HashSet<String>,
     attribute: String,
+    value: String,
     warning: Option<String>,
     tool_index: usize,
     first_parameter: bool,
@@ -227,6 +229,7 @@ impl DeepSeekV41Parser {
                 parameter_name: String::new(),
                 parameter_names: HashSet::new(),
                 attribute: String::new(),
+                value: String::new(),
                 warning: None,
                 tool_index: 0,
                 first_parameter: true,
@@ -255,7 +258,8 @@ impl DeepSeekV41Grammar {
                 | Stage::ParameterName
                 | Stage::ParameterAttribute
                 | Stage::ParameterTagClose { .. }
-                | Stage::ParameterValue { .. }
+                | Stage::ParameterValue
+                | Stage::ParameterLiteral
         )
     }
 
@@ -264,8 +268,15 @@ impl DeepSeekV41Grammar {
     /// that could not be read, and wait for the turn to end. This is what the
     /// official DeepSeek parser does: it never fails a response on bad tool markup.
     fn abandon(&mut self, events: &mut EventSink) {
-        if matches!(self.stage, Stage::ParameterValue { string: true }) {
-            self.argument("\"".into(), events);
+        match self.stage {
+            Stage::ParameterValue => self.argument("\"".into(), events),
+            Stage::ParameterLiteral => {
+                // The key is already written, so its value must be JSON.
+                let value = std::mem::take(&mut self.value);
+                let valid = serde_json::from_str::<serde_json::Value>(&value).is_ok();
+                self.argument(if valid { value } else { "null".to_owned() }, events);
+            }
+            _ => {}
         }
         if self.call_open() {
             self.argument("}".into(), events);
@@ -284,6 +295,7 @@ impl DeepSeekV41Grammar {
         self.name.clear();
         self.parameter_name.clear();
         self.attribute.clear();
+        self.value.clear();
         self.stage = Stage::Discard;
     }
 
@@ -389,16 +401,9 @@ impl DeepSeekV41Grammar {
                     if !self.parameter_names.insert(self.parameter_name.clone()) {
                         return Err(Error::new("DeepSeek emitted a duplicate tool parameter"));
                     }
-                    let separator = if self.first_parameter { "" } else { ", " };
-                    self.argument(
-                        format!(
-                            "{separator}{}: ",
-                            serde_json::to_string(&self.parameter_name).unwrap()
-                        ),
-                        events,
-                    );
-                    self.parameter_name.clear();
-                    self.first_parameter = false;
+                    // The key is written with its value, once the value's tag closes,
+                    // so a member that is still open when the block ends never reaches
+                    // the client and the arguments always parse.
                     self.stage = Stage::ParameterAttribute;
                 }
                 Stage::ParameterAttribute => {
@@ -428,31 +433,53 @@ impl DeepSeekV41Grammar {
                         }
                         Ok(None) => break,
                         Ok(Some(_)) => {
+                            let separator = if self.first_parameter { "" } else { ", " };
+                            self.first_parameter = false;
+                            self.argument(
+                                format!(
+                                    "{separator}{}: ",
+                                    serde_json::to_string(&self.parameter_name).unwrap()
+                                ),
+                                events,
+                            );
+                            self.parameter_name.clear();
                             if string {
                                 self.argument("\"".into(), events);
+                                self.stage = Stage::ParameterValue;
+                            } else {
+                                self.value.clear();
+                                self.stage = Stage::ParameterLiteral;
                             }
-                            self.stage = Stage::ParameterValue { string };
                         }
                     }
                 }
-                Stage::ParameterValue { string } => {
+                Stage::ParameterValue => {
                     let (text, found) = self.buffer.until_any(&[
                         Marker::plain(&format!("</{DSML}{parameter}>")),
                         Marker::plain(&format!("</{DSML}{}>", parameter.trim_start())),
                     ]);
-                    let text = if string {
-                        let quoted = serde_json::to_string(&text.text).unwrap();
-                        quoted[1..quoted.len() - 1].to_owned()
-                    } else {
-                        text.text
-                    };
-                    self.argument(text, events);
+                    let quoted = serde_json::to_string(&text.text).unwrap();
+                    self.argument(quoted[1..quoted.len() - 1].to_owned(), events);
                     if !found {
                         break;
                     }
-                    if string {
-                        self.argument("\"".into(), events);
+                    self.argument("\"".into(), events);
+                    self.stage = Stage::Arguments;
+                }
+                Stage::ParameterLiteral => {
+                    let (text, found) = self.buffer.until_any(&[
+                        Marker::plain(&format!("</{DSML}{parameter}>")),
+                        Marker::plain(&format!("</{DSML}{}>", parameter.trim_start())),
+                    ]);
+                    self.value.push_str(&text.text);
+                    if !found {
+                        break;
                     }
+                    let value = std::mem::take(&mut self.value);
+                    // Only JSON reaches the client. A value the model broke, or never
+                    // wrote, becomes `null`, so the arguments still parse.
+                    let valid = serde_json::from_str::<serde_json::Value>(&value).is_ok();
+                    self.argument(if valid { value } else { "null".to_owned() }, events);
                     self.stage = Stage::Arguments;
                 }
                 Stage::Done => {
