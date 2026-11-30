@@ -1307,7 +1307,11 @@ mod tests {
             assert_eq!(tb, rows * ENGRAM_FP8);
             assert_eq!(s0, tb, "no gap and no overlap after the table region");
             assert_eq!(sb, rows * 4);
-            assert_eq!(tb + sb, rows * ENGRAM_RECORD, "the whole staging, and no more");
+            assert_eq!(
+                tb + sb,
+                rows * ENGRAM_RECORD,
+                "the whole staging, and no more"
+            );
         }
         // the two card tensors are exactly those two runs
         let rows = 24 * 64;
@@ -1559,6 +1563,91 @@ mod tests {
             dests: vec![&mut no_ids],
         };
         assert!(staging.fill(&[], &[], 0, 0, 1).is_err());
+    }
+
+    #[test]
+    fn fill_tokens_stages_the_rows_a_verify_step_reads() {
+        // The DSpark verify step knows its tokens only after the drafts come back, so its tokens are
+        // filled by `fill_tokens` rather than `fill`. That path must stage the Engram rows too: the
+        // step's program uploads them and its gather reads them, and a step that stages nothing reads
+        // zeros. This is the shape of a verify row: one row, four columns, its history before it.
+        let engram = Engram {
+            token_map: vec![0, 1],
+            pad_id: 0,
+            multipliers: vec![1; 2],
+            n: 2,
+            heads: 1,
+            layers: 1,
+            primes: vec![3],
+            offsets: vec![0],
+        };
+        let model = Model {
+            heads: 8,
+            index_heads: 32,
+            sliding_window: 128,
+            layer_rows: vec![],
+            owners: vec![],
+            pending: vec![],
+            pages: 1,
+            kmax: 4096,
+            kc: 0,
+            candidate: None,
+            engram: Some(engram.clone()),
+            radix_min: 20480,
+            prefilter_blocks: 0,
+            prefilter_min: 0,
+            dense_keys: 0,
+            marker: 0,
+            media: Vec::new(),
+        };
+        let tables = Tables {
+            t: 4,
+            nbytes: 4096,
+            tok: 0,
+            engram_ids: vec![(2048, 0)],
+            ..Tables::default()
+        };
+        let before = [0i64, 1];
+        let rows = Rows {
+            column: &[0],
+            pos0: &[4],
+            real: &[4],
+            window_first: &[0],
+            window_indptr: &[0, 0],
+            window: &[],
+            window_ids: &[],
+            history_indptr: &[0, 0],
+            history: &[],
+            before_indptr: &[0, 2],
+            before: &before,
+        };
+        let tokens = [1i64, 0, 1, 0];
+        let ids = engram_ids(&engram, &rows, &tokens, 4, 0).unwrap();
+        let store = engram_shard(8);
+        let mut dest = vec![0u8; 4 * ENGRAM_RECORD];
+        let stage = EngramStage {
+            stores: vec![&store],
+            shards: vec![(0, 8)],
+            dests: vec![&mut dest],
+        };
+        let mut host = vec![0u8; tables.nbytes];
+        fill_tokens(
+            &model,
+            &tables,
+            &mut host,
+            &rows,
+            4,
+            Some(&tokens),
+            Some(stage),
+        )
+        .unwrap();
+        for (column, &id) in ids.iter().enumerate() {
+            assert_eq!(
+                staged_row(&dest, 4, column),
+                *record_of(&store, id as usize),
+                "column {column} id {id}"
+            );
+        }
     }
 
     #[test]

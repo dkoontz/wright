@@ -74,6 +74,45 @@ statements are true and neither would catch this:
 - "Answered correctly" was judged by eye on two requests, not compared against the
   pre-offload build.
 
+## Cause
+
+The DSpark verify step is the only step that learns its tokens late: the target's tokens (the row's
+anchor and the drafts) are written by the draft program, so they are filled by `fill_tokens` after the
+drafts come back, not by `fill`. `fill_tokens` was taught to stage the Engram rows in `941a5b8`, but the
+verify call site in `crates/resin-py/src/gaudi_ds41.rs` still passed `stage: None`. The verify shape's
+pinned staging halves therefore stayed **zeros**, while its step program still ran the two `Op::Upload`s
+and the gather. Every verify step computed its Engram layer as "no row in any rank's shard", so its
+logits carried no Engram memory at all.
+
+That matters because the verify step is what accepts drafts and emits the sampled tokens: the model's
+answer is decided by a pass whose Engram bias was missing. Prefill and plain decode steps stage
+correctly, which is why only speculative serving changed.
+
+The pre-offload build hashed on the device from the same tokens: `fill_tokens` wrote the `older`-token
+XORs into `eg_xh` / `eg_xl` and `eg_hash.c` hashed in-graph, so a verify step was correct for free. The
+offload moved the hash to `fill` (`engram_ids`), and the verify path kept using the token fill that no
+longer hashed anything.
+
+## Evidence
+
+One request (the beads first turn, 16,105 prompt tokens), greedy, same 8 cards, same build
+(`4f1ecea`, the offload plus every later fix):
+
+| Speculative decoding | Answer |
+|---|---|
+| `--spec-draft-n-max 3` | 1 call, 982 chars, 20 `cd` repeats |
+| `--spec-draft-n-max 0` | `"I'll check the bead queue."`, 2 calls, 118 and 105 chars, 0 repeats |
+
+Same binary, one flag. That pins the fault to the verify step, not to the prompt, the hash, the shard
+split or the layout.
+
+## Fix
+
+Pass the staging at the verify call site, with the same bookkeeping `fill_with` uses: wait for the
+shape's previous upload, hand `fill_tokens` the copy's half (`k2`), and mark the side used. A unit test
+(`fill_tokens_stages_the_rows_a_verify_step_reads`) stages a verify-shaped row (one row, four columns,
+its history before it) and compares each staged record with the store record of its hash id.
+
 ## Where to look next
 
 1. Re-run the two card checks on `9b5e247` to confirm they still pass on the current

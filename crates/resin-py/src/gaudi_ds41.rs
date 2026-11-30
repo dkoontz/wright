@@ -1139,6 +1139,37 @@ impl Ds41Executor {
             .collect();
         {
             let tables = &self.tables[&(tv, false)];
+            // The verify step's tokens exist only now (the draft program wrote them), so this is where
+            // they are filled and where its Engram rows are staged: the step program's two uploads move
+            // this copy and its gather reads it. A verify step that stages nothing gathers zeros, so its
+            // logits carry no Engram memory at all: that is the difference a served DSpark step showed as
+            // repetition loops (goals/engram-host-offload/reports/2026-11-30-quality-regression.md).
+            let staged = !tables.engram_ids.is_empty() && self.engram.contains_key(&(tv, false));
+            let mut stores: Vec<&[u8]> = Vec::new();
+            let mut shards: Vec<(usize, usize)> = Vec::new();
+            let mut dests: Vec<&mut [u8]> = Vec::new();
+            if staged {
+                // the shape is in the map (checked above)
+                let side = self.engram.get(&(tv, false)).expect("checked above");
+                let glue = self.glue.get();
+                let spin = self.spin_ns;
+                py.detach(|| side.wait_upload(glue, spin))
+                    .map_err(|error| post_accept(py, error))?;
+                for layer in &side.layers {
+                    // SAFETY: an Engram store is written once, at load, and the executor only reads it
+                    stores.push(unsafe { layer.store.slice() });
+                    shards.push((layer.row0, layer.rows));
+                    let at = k2 * layer.stride;
+                    // SAFETY: this copy's last upload is done (`wait_upload`), and no device copy reads it
+                    // until this step's (the step program's uploads)
+                    dests.push(unsafe { layer.host.bytes_mut(at, layer.bytes) });
+                }
+            }
+            let stage = staged.then_some(ds41::EngramStage {
+                stores,
+                shards,
+                dests,
+            });
             // SAFETY: as for the positions' fill: host copy k2 is this step's, not uploaded yet.
             let host = unsafe {
                 self.image
@@ -1147,10 +1178,16 @@ impl Ds41Executor {
             };
             let start = Instant::now();
             let (model, rows) = (&self.model, verify.view());
-            py.detach(|| {
-                ds41::fill_tokens(model, tables, host, &rows, b * width, Some(&tokens), None)
-            })
-            .map_err(|error| post_accept(py, error))?;
+            let filled = py.detach(|| {
+                ds41::fill_tokens(model, tables, host, &rows, b * width, Some(&tokens), stage)
+            });
+            if filled.is_ok()
+                && staged
+                && let Some(side) = self.engram.get_mut(&(tv, false))
+            {
+                side.used = true;
+            }
+            filled.map_err(|error| post_accept(py, error))?;
             self.timings.fill += since(start);
         }
         self.set_counts(&counts);
