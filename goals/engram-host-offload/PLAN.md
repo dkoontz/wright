@@ -4,8 +4,9 @@ As a server operator, I want DeepSeek-V4.1-Flash's Engram tables to live in syst
 RAM instead of card memory, so that 23.25 GiB per card comes back for the KV
 cache and for running the model on fewer cards.
 
-Status: not started. Every line reference below was checked against the tree at
-the time of writing.
+Status: shipped for the 8-card preset, then found to change the model's output on
+2026-11-30: see [the quality regression](reports/2026-11-30-quality-regression.md).
+Every line reference below was checked against the tree at the time of writing.
 
 ## Card session: 2026-11-28, typhon
 
