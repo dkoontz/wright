@@ -17,6 +17,13 @@ context length, concurrency and text. Concurrency goes in powers of 2 up to the 
 maximum batch. Each configuration appends to its own JSONL file, and finished cells are skipped, so a
 stopped sweep continues where it stopped. --gpqa runs GPQA Diamond from
 inspect_evals in place of the sweep. --report prints the result tables.
+
+--url measures a server that is already running and starts none, so the sweep can use a
+configuration that the user started, such as one with the vision tower. That mode measures the one
+configuration that --only names, and it reads the server's model, context and sampling defaults from
+/v1/models. --tokenizer names the tokenizer when the checkpoint is not on this host, and --preset
+names the preset that the server runs when no configuration matches it. --gpqa starts a server of
+its own, so it takes no --url.
 """
 
 from __future__ import annotations
@@ -167,17 +174,51 @@ def checkpoint_paths(config: Config, args) -> tuple[Path, Path]:
     return args.mistral, args.mistral_tokenizer
 
 
-def sampling(tokenizer: Path) -> dict:
-    """The checkpoint's own sampling defaults, which stay fixed for every run of that model."""
+def tokenizer_path(config: Config, args) -> Path:
+    """The directory that holds the tokenizer: the one that --tokenizer names, else the
+    checkpoint's own. A server that this script did not start can hold a checkpoint that is not on
+    this host, so --url needs --tokenizer in that case."""
+    if args.tokenizer is not None:
+        return args.tokenizer
+    return checkpoint_paths(config, args)[1]
+
+
+def sampling(tokenizer: Path, metadata: dict | None = None) -> dict:
+    """The checkpoint's own sampling defaults, which stay fixed for every run of that model. For a
+    server that this script did not start, the defaults that it advertises fill the values that the
+    checkpoint does not give."""
     path = tokenizer / "generation_config.json"
     values = json.loads(path.read_text()) if path.exists() else {}
+    advertised = metadata or {}
     fields = {
-        "temperature": values.get("temperature", 1.0),
-        "top_p": values.get("top_p", 1.0),
+        "temperature": values.get(
+            "temperature", advertised.get("default_temperature", 1.0)
+        ),
+        "top_p": values.get("top_p", advertised.get("default_top_p", 1.0)),
     }
-    if values.get("top_k") is not None:
-        fields["top_k"] = values["top_k"]
+    top_k = values.get("top_k", advertised.get("default_top_k"))
+    if top_k is not None:
+        fields["top_k"] = top_k
     return fields
+
+
+def request_body(config: Config, args, metadata: dict | None = None) -> dict:
+    """The sampling values and the recipe options that every request of this configuration sends."""
+    values = config.sampling
+    if values is None:
+        values = sampling(tokenizer_path(config, args), metadata)
+    return {**values, **config.body}
+
+
+def base_url(args) -> str:
+    """The server root: the one that --url names, else the one on --port that this script starts."""
+    return (args.url or f"http://127.0.0.1:{args.port}").rstrip("/")
+
+
+def server_entry(base: str) -> tuple[str, dict]:
+    """The id of a running server's model, and the metadata that it advertises for it."""
+    entry = json.loads(fetch(f"{base}/v1/models"))["data"][0]
+    return entry["id"], entry
 
 
 def server_command(config: Config, args, context: int | None = None) -> list[str]:
@@ -324,11 +365,11 @@ def measure(
     concurrency: int,
     base: str,
     model: str,
+    body: dict,
 ) -> dict:
     """One llama-benchy cell. The prompt leaves room for the reply and the chat template. A cell
     that repeats its prompts many times costs minutes, so large cells run once, with no warmup."""
-    _, tokenizer = checkpoint_paths(config, args)
-    body = {**(config.sampling or sampling(tokenizer)), **config.body}
+    tokenizer = tokenizer_path(config, args)
     prompt = context - args.output_tokens - 64
     runs = max(1, min(args.runs, args.run_budget // (context * concurrency)))
     with tempfile.TemporaryDirectory() as directory:
@@ -379,6 +420,7 @@ def measure(
             "config": config.name,
             "preset": config.preset,
             "draft_tokens": config.draft_tokens,
+            "url": base,
             "text": text,
             "context": context,
             "concurrency": concurrency,
@@ -414,9 +456,138 @@ def did_not_fit(record: dict) -> bool:
     return record.get("peak_usage", 1.0) >= 0.9
 
 
+def attached_contexts(args, config: Config, metadata: dict) -> tuple[int, ...]:
+    """The context lengths of a running server: those that hold the prompt, the reply and the
+    closing tokens of the chat template. A context that the server cannot hold is reported and
+    left out, since a server that this script starts uses the context that the prompts need."""
+    ceiling = metadata.get("max_context_tokens")
+    # The prompt leaves room for the reply and the closing tokens of the chat template.
+    need = args.output_tokens + 64
+    fits = tuple(
+        context
+        for context in args.contexts
+        if ceiling is None or context + need <= ceiling
+    )
+    left_out = tuple(context for context in args.contexts if context not in fits)
+    if left_out:
+        print(
+            f"[sweep] {config.name}: no context "
+            f"{', '.join(map(str, left_out))} on this server, which holds {ceiling} tokens "
+            "and a cell needs its reply and chat template too: change --contexts, or "
+            "restart the server with a longer --context-length",
+            flush=True,
+        )
+    if not fits:
+        raise SystemExit(
+            f"[sweep] {config.name}: no --contexts cell fits this server, so change --contexts"
+        )
+    return fits
+
+
+def measure_attached(
+    config: Config, args, output: Path, done: dict, cells: list, base: str
+) -> bool:
+    """Measure the server that already runs, and start none. The cell then runs on the server's own
+    settings, such as the draft tokens and the vision tower, and only the context, the concurrency
+    and the prompts are the sweep's."""
+    model, metadata = server_entry(base)
+    contexts = attached_contexts(args, config, metadata)
+    cells = [cell for cell in cells if cell[1] in contexts]
+    if all(cell in done for cell in cells):
+        print(f"[sweep] {config.name}: already done", flush=True)
+        return True
+    body = request_body(config, args, metadata)
+    print(
+        f"[sweep] {config.name}: measure {base} as {model}, contexts "
+        f"{'/'.join(str(context // 1024) for context in contexts)}K, "
+        f"the server's own drafts, sampling {body}",
+        flush=True,
+    )
+    limit = {}
+    try:
+        for text, context, concurrency in cells:
+            if (text, context, concurrency) in done:
+                continue
+            size = context * concurrency
+            if size >= limit.get(text, size + 1):
+                record = {
+                    "config": config.name,
+                    "url": base,
+                    "model": model,
+                    "text": text,
+                    "context": context,
+                    "concurrency": concurrency,
+                    "skipped": "did not fit the cache",
+                }
+            else:
+                record = measure(
+                    config, args, text, context, concurrency, base, model, body
+                )
+                record["model"] = model
+                if did_not_fit(record):
+                    limit[text] = min(limit.get(text, size), size)
+            with output.open("a") as stream:
+                stream.write(json.dumps(record) + "\n")
+            print(f"[sweep] {config.name}: {summary(record)}", flush=True)
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as error:
+        print(f"[sweep] {config.name}: failed: {error}", flush=True)
+        return False
+    print(f"[sweep] {config.name}: done", flush=True)
+    return True
+
+
+def attached_config(args, only: set[str] | None) -> Config:
+    """The configuration that describes the server that already runs: the one configuration that
+    --only names, else the only configuration whose preset and model match --preset and the
+    checkpoint argument. The server runs already, so its draft tokens do not matter: the sweep
+    sends none, and --draft-tokens is not an option."""
+    if only is not None:
+        if len(only) != 1:
+            raise SystemExit(
+                "--url measures one server, so --only names one configuration"
+            )
+        (name,) = only
+        found = [config for config in CONFIGS if config.name == name]
+        if not found:
+            raise SystemExit(
+                f"--only names no configuration: {', '.join(c.name for c in CONFIGS)}"
+            )
+        return replace(found[0], draft_tokens=None, drafter=None)
+    given = {
+        family
+        for family, path in (
+            ("qwen", args.qwen),
+            ("glm", args.glm),
+            ("deepseek", args.deepseek),
+            ("mistral", args.mistral),
+            ("qwen35", args.qwen35),
+        )
+        if path is not None
+    }
+    if len(given) > 1:
+        raise SystemExit(
+            "--url measures one server, so one checkpoint argument names its model: "
+            f"{', '.join(sorted(given))}"
+        )
+    known = [
+        config
+        for config in CONFIGS
+        if (args.preset is None or config.preset == args.preset)
+        and (not given or config.family in given)
+    ]
+    if len(known) == 1:
+        return replace(known[0], draft_tokens=None, drafter=None)
+    names = ", ".join(config.name for config in known)
+    raise SystemExit(
+        "--url needs the configuration that the server runs: name it with --only, or with "
+        f"--preset and the checkpoint argument of its model. These match: {names}"
+    )
+
+
 def run_config(config: Config, args) -> bool:
     """Start the server, measure every cell that is still missing, and stop the server. A cell at
-    least as large as one that did not fit is recorded as skipped."""
+    least as large as one that did not fit is recorded as skipped. With --url, measure the server
+    that already runs and start none."""
     output = args.output / f"{config.name}.jsonl"
     done = {}
     if output.exists():
@@ -432,7 +603,9 @@ def run_config(config: Config, args) -> bool:
     if all(cell in done for cell in cells):
         print(f"[sweep] {config.name}: already done", flush=True)
         return True
-    base = f"http://127.0.0.1:{args.port}"
+    base = base_url(args)
+    if args.url:
+        return measure_attached(config, args, output, done, cells, base)
     log = (args.output / f"{config.name}.log").open("a")
     print(f"[sweep] {config.name}: start", flush=True)
     top = max(args.contexts)
@@ -457,6 +630,7 @@ def run_config(config: Config, args) -> bool:
             top = max(shorter)
     try:
         model = json.loads(fetch(f"{base}/v1/models"))["data"][0]["id"]
+        body = request_body(config, args)
         limit = {}
         for record in done.values():
             if did_not_fit(record):
@@ -480,7 +654,9 @@ def run_config(config: Config, args) -> bool:
                     "skipped": reason,
                 }
             else:
-                record = measure(config, args, text, context, concurrency, base, model)
+                record = measure(
+                    config, args, text, context, concurrency, base, model, body
+                )
                 if did_not_fit(record):
                     limit[text] = min(limit.get(text, size), size)
             with output.open("a") as stream:
@@ -549,7 +725,7 @@ def run_gpqa(config: Config, connections: int, args) -> bool:
         return True
     logs = directory / config.name
     logs.mkdir(parents=True, exist_ok=True)
-    base = f"http://127.0.0.1:{args.port}"
+    base = base_url(args)
     log = (directory / f"{config.name}.log").open("w")
     print(
         f"[gpqa] {config.name}: start, draft tokens {config.draft_tokens}, "
@@ -817,6 +993,22 @@ def main() -> None:
     )
     parser.add_argument("--port", type=int, default=8123)
     parser.add_argument(
+        "--url",
+        help="server root of a server that already runs, such as http://127.0.0.1:8083; it "
+        "measures that server and starts none (default: start one on --port)",
+    )
+    parser.add_argument(
+        "--preset",
+        help="preset that the server at --url runs, when it matches no configuration "
+        "(default: the preset of the one configuration that --only names)",
+    )
+    parser.add_argument(
+        "--tokenizer",
+        type=Path,
+        help="tokenizer directory for a server whose checkpoint is not on this host "
+        "(default: the checkpoint of the configuration)",
+    )
+    parser.add_argument(
         "--gpu",
         help="module IDs that the server may use, such as 0,1 (default: the server's)",
     )
@@ -882,7 +1074,31 @@ def main() -> None:
     if args.report:
         report(args)
         return
+    if args.url and args.gpqa:
+        raise SystemExit(
+            "--gpqa starts a server: it sets the draft tokens and the context that its answers "
+            "need, and a sweep at --url measures none of them"
+        )
+    if not args.url:
+        named = [
+            option
+            for option, value in (
+                ("--preset", args.preset),
+                ("--tokenizer", args.tokenizer),
+            )
+            if value is not None
+        ]
+        if named:
+            raise SystemExit(f"{', '.join(named)} name a server that runs: give --url")
     only = None if args.only is None else set(args.only.split(","))
+    if args.url:
+        config = attached_config(args, only)
+        if args.tokenizer is None and checkpoint_paths(config, args)[1] is None:
+            raise SystemExit(
+                "--url needs the tokenizer of this server: give --tokenizer, or the checkpoint "
+                "argument of its model"
+            )
+        raise SystemExit(0 if run_config(config, args) else 1)
     os.environ.setdefault("PYTHONUNBUFFERED", "1")
     if args.gpqa:
         failed = [
@@ -903,6 +1119,7 @@ def main() -> None:
         raise SystemExit(
             f"[sweep] failed: {', '.join(failed)}. Run again to retry them"
         )
+    report(args)
 
 
 if __name__ == "__main__":

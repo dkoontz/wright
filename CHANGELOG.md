@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`sweep.py --url` measures a server that already runs and starts none.** The sweep started its own
+  server for each configuration, so it could not measure a deployment that carries settings the
+  configurations do not: the DeepSeek-V4.1-Flash vision tower, a `--decode-share` value, or the draft
+  tokens that the deployment chose. `--url` names that server and starts none. The mode measures one
+  configuration, named by `--only`, and reads the model id, the context and the sampling defaults from
+  `GET /v1/models`, so a short context reports the cells it cannot hold in place of failing them.
+  `--tokenizer` names the tokenizer when the checkpoint is not on the same host as the sweep, and
+  `--preset` names the preset of a server that no configuration matches. A sweep at `--url` also
+  prints its tables at the end, as `--report` does. `--gpqa` still starts a server of its own.
+
 - **DeepSeek-V4.1-Flash advertises the model's own 1,048,576-token context on 8 cards, and 524,288 on
   4.** `deepseek_v41-gaudi2` had `context_length` 262,144, which was a choice and not the model's
   limit: its checkpoint declares `max_position_embeddings` 1,048,576, and the YaRN scaling the runner
