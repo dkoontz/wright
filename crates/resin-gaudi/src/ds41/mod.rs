@@ -793,6 +793,16 @@ pub fn fill_tokens(
     }
     if let Some(engram) = &model.engram
         && !tables.engram_ids.is_empty()
+        && tokens.is_some()
+        && stage.is_none()
+    {
+        // Tokens to hash, tables that carry the ids, and no copy to stage the rows in: the step's
+        // gather would read zeros (or another step's rows). This is the shape of the bug that made a
+        // DSpark verify step drop its Engram memory, refused where it starts rather than at the pass.
+        return Err("a step that hashes its Engram ids must stage their rows".into());
+    }
+    if let Some(engram) = &model.engram
+        && !tables.engram_ids.is_empty()
     {
         let tokens = tokens.ok_or("a step that hashes on the host needs its tokens")?;
         let ids = engram_ids(engram, rows, tokens, t, model.marker)?;
@@ -1274,6 +1284,47 @@ pub fn replays(cut: bool, replay: i64, floor: i64, scored: bool) -> bool {
     cut && replay > 0 && floor > 0 && !scored
 }
 
+/// Whether each shape's Engram staging is fresh: the executor notes the copy a fill was handed,
+/// and the pass that launches the shape's program consumes it. A shape whose program gathers the
+/// staging must pass with it fresh, or the gather reads zeros (or another step's rows). This is the
+/// state `Ds41Executor::pass` guards with, and it lives here so a host test can drive it.
+#[derive(Default)]
+pub struct EngramStaging {
+    shapes: std::collections::HashSet<(usize, bool)>,
+    fresh: std::collections::HashSet<(usize, bool)>,
+}
+
+impl EngramStaging {
+    /// Register a shape whose step program gathers its Engram staging.
+    pub fn register(&mut self, shape: (usize, bool)) {
+        self.shapes.insert(shape);
+    }
+
+    /// The copy a fill was handed: `false` when the fill took no staging, which is the bug this
+    /// guards (a verify step that filled its tokens with `None`).
+    pub fn filled(&mut self, shape: (usize, bool), handed: bool) {
+        if handed {
+            self.fresh.insert(shape);
+        } else {
+            self.fresh.remove(&shape);
+        }
+    }
+
+    /// Consume a shape's freshness at its pass, refusing a step that staged nothing.
+    pub fn pass(&mut self, name: &str, shape: (usize, bool)) -> Result<(), String> {
+        if !self.shapes.contains(&shape) {
+            return Ok(());
+        }
+        if self.fresh.remove(&shape) {
+            Ok(())
+        } else {
+            Err(format!(
+                "the {name} step of shape {shape:?} has Engram staging but staged nothing"
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1563,6 +1614,112 @@ mod tests {
             dests: vec![&mut no_ids],
         };
         assert!(staging.fill(&[], &[], 0, 0, 1).is_err());
+    }
+
+    #[test]
+    fn a_token_fill_that_hashes_ids_must_stage_them() {
+        // The DSpark verify step's own bug: tokens to hash and ids tables, with no copy for the rows.
+        let engram = Engram {
+            token_map: vec![0, 1],
+            pad_id: 0,
+            multipliers: vec![1; 2],
+            n: 2,
+            heads: 1,
+            layers: 1,
+            primes: vec![3],
+            offsets: vec![0],
+        };
+        let model = Model {
+            heads: 8,
+            index_heads: 32,
+            sliding_window: 128,
+            layer_rows: vec![],
+            owners: vec![],
+            pending: vec![],
+            pages: 1,
+            kmax: 4096,
+            kc: 0,
+            candidate: None,
+            engram: Some(engram),
+            radix_min: 20480,
+            prefilter_blocks: 0,
+            prefilter_min: 0,
+            dense_keys: 0,
+            marker: 0,
+            media: Vec::new(),
+        };
+        let tables = Tables {
+            t: 1,
+            nbytes: 4096,
+            tok: 0,
+            engram_ids: vec![(2048, 0)],
+            ..Tables::default()
+        };
+        let one = [0i64];
+        let rows = Rows {
+            column: &one,
+            pos0: &one,
+            real: &[1],
+            window_first: &one,
+            window_indptr: &[0, 0],
+            window: &[],
+            window_ids: &[],
+            history_indptr: &[0, 0],
+            history: &[],
+            before_indptr: &[0, 0],
+            before: &[],
+        };
+        let mut host = vec![0u8; tables.nbytes];
+        let error =
+            fill_tokens(&model, &tables, &mut host, &rows, 1, Some(&one), None).unwrap_err();
+        assert_eq!(
+            error,
+            "a step that hashes its Engram ids must stage their rows"
+        );
+        // a copy to put the rows in is enough
+        let store = engram_shard(8);
+        let mut dest = vec![0u8; ENGRAM_RECORD];
+        let stage = EngramStage {
+            stores: vec![&store],
+            shards: vec![(0, 8)],
+            dests: vec![&mut dest],
+        };
+        assert!(
+            fill_tokens(
+                &model,
+                &tables,
+                &mut host,
+                &rows,
+                1,
+                Some(&one),
+                Some(stage)
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_pass_whose_shape_staged_nothing_is_refused() {
+        // The DSpark verify step filled its tokens with `stage: None`, so its gather read zeros. The
+        // guard is a state machine, not a card run: a shape whose program gathers the staging must pass
+        // with a copy this step's fill was handed.
+        let mut staging = EngramStaging::default();
+        staging.register((4, false));
+        // the fix: the token fill was handed a copy
+        staging.filled((4, false), true);
+        assert!(staging.pass("verify", (4, false)).is_ok());
+        // freshness is consumed: a second pass without a fill is the same bug
+        let error = staging.pass("verify", (4, false)).unwrap_err();
+        assert_eq!(
+            error,
+            "the verify step of shape (4, false) has Engram staging but staged nothing"
+        );
+        // the bug: the fill took `None`
+        staging.filled((4, false), false);
+        assert!(staging.pass("verify", (4, false)).is_err());
+        // a shape with no staging has nothing to stage
+        staging.filled((1, false), false);
+        assert!(staging.pass("decode", (1, false)).is_ok());
     }
 
     #[test]

@@ -332,6 +332,8 @@ pub(crate) struct Ds41Executor {
     /// the Engram staging of every shape that has one: per shape, a layer's host shard, its pinned halves and
     /// its upload's event
     engram: HashMap<(usize, bool), EngramSide>,
+    /// which shapes' staging is fresh, so `pass` refuses a step whose fill staged nothing
+    engram_staging: ds41::EngramStaging,
 }
 
 /// One Engram layer's host shard and the pinned copy a step's gather uploads from it (`ds41::EngramStage`).
@@ -406,9 +408,6 @@ struct EngramSide {
     layers: Vec<EngramLayer>,
     /// whether a step of this shape has queued an upload that a later fill must wait for
     used: bool,
-    /// whether the step now being queued filled this shape's staging (`pass` consumes it): a step whose
-    /// program uploads the staging must have staged, or its gather reads zeros or another step's rows
-    staged: bool,
 }
 
 impl EngramSide {
@@ -733,12 +732,11 @@ impl Ds41Executor {
         });
         // The step that uploads this copy is queued only after this fill returns, so a failed fill has no upload
         // on the stream and the copy can be filled again next time.
-        if filled.is_ok()
-            && handed
-            && let Some(side) = self.engram.get_mut(&shape)
-        {
-            side.used = true;
-            side.staged = true;
+        if filled.is_ok() {
+            self.engram_staging.filled(shape, handed);
+            if handed && let Some(side) = self.engram.get_mut(&shape) {
+                side.used = true;
+            }
         }
         let counts = filled.map_err(PyValueError::new_err)?;
         self.timings.fill += since(start);
@@ -849,15 +847,9 @@ impl Ds41Executor {
         // argument that hands a fill its staging is optional, and a step that reaches here without one
         // gathers zeros (or another step's rows) while the answer silently loses its Engram memory. That
         // is what a served DSpark verify step did until 76ce878; this refuses it instead.
-        if let Some(side) = self.engram.get_mut(&pass.shape) {
-            if !side.staged {
-                return Err(PyValueError::new_err(format!(
-                    "the {name} step of shape {:?} has Engram staging but staged nothing",
-                    pass.shape
-                )));
-            }
-            side.staged = false;
-        }
+        self.engram_staging
+            .pass(name, pass.shape)
+            .map_err(PyValueError::new_err)?;
         let (shaped, tables) = self.shape(pass.shape.0, pass.shape.1)?;
         let (step_program, nbytes) = (Arc::clone(&shaped.step), tables.nbytes);
         self.registers[R_IMAGE] = k as u64;
@@ -1203,12 +1195,11 @@ impl Ds41Executor {
             let filled = py.detach(|| {
                 ds41::fill_tokens(model, tables, host, &rows, b * width, Some(&tokens), stage)
             });
-            if filled.is_ok()
-                && handed
-                && let Some(side) = self.engram.get_mut(&(tv, false))
-            {
-                side.used = true;
-                side.staged = true;
+            if filled.is_ok() {
+                self.engram_staging.filled((tv, false), handed);
+                if handed && let Some(side) = self.engram.get_mut(&(tv, false)) {
+                    side.used = true;
+                }
             }
             filled.map_err(|error| post_accept(py, error))?;
             self.timings.fill += since(start);
@@ -1872,7 +1863,6 @@ impl Ds41Executor {
                 EngramSide {
                     layers: built_layers,
                     used: false,
-                    staged: false,
                 },
             );
         }
@@ -1885,6 +1875,11 @@ impl Ds41Executor {
                     "shape {shape:?} hashes its Engram ids on the host but has no staging to fill"
                 )));
             }
+        }
+        // `pass` refuses a step of these shapes whose fill took no staging copy (`ds41::EngramStaging`).
+        let mut engram_staging = ds41::EngramStaging::default();
+        for shape in engram_sides.keys() {
+            engram_staging.register(*shape);
         }
         let (staging_host, staging_stride, stage_events, (tok, lp, top_idx, top_lp, bytes)) =
             staging;
@@ -1911,6 +1906,7 @@ impl Ds41Executor {
             cs,
             context,
             shapes: built,
+            engram_staging,
             layout,
             geometry: Geometry {
                 slab_rows,
