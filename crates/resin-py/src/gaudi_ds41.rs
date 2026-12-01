@@ -406,6 +406,9 @@ struct EngramSide {
     layers: Vec<EngramLayer>,
     /// whether a step of this shape has queued an upload that a later fill must wait for
     used: bool,
+    /// whether the step now being queued filled this shape's staging (`pass` consumes it): a step whose
+    /// program uploads the staging must have staged, or its gather reads zeros or another step's rows
+    staged: bool,
 }
 
 impl EngramSide {
@@ -731,6 +734,7 @@ impl Ds41Executor {
             && let Some(side) = self.engram.get_mut(&shape)
         {
             side.used = true;
+            side.staged = true;
         }
         let counts = filled.map_err(PyValueError::new_err)?;
         self.timings.fill += since(start);
@@ -837,6 +841,19 @@ impl Ds41Executor {
         then: &[(Arc<step::Program>, usize)],
         name: &str,
     ) -> PyResult<()> {
+        // A shape with Engram staging uploads it and gathers it, so this step must have filled it: the
+        // argument that hands a fill its staging is optional, and a step that reaches here without one
+        // gathers zeros (or another step's rows) while the answer silently loses its Engram memory. That
+        // is what a served DSpark verify step did until 76ce878; this refuses it instead.
+        if let Some(side) = self.engram.get_mut(&pass.shape) {
+            if !side.staged {
+                return Err(PyValueError::new_err(format!(
+                    "the {name} step of shape {:?} has Engram staging but staged nothing",
+                    pass.shape
+                )));
+            }
+            side.staged = false;
+        }
         let (shaped, tables) = self.shape(pass.shape.0, pass.shape.1)?;
         let (step_program, nbytes) = (Arc::clone(&shaped.step), tables.nbytes);
         self.registers[R_IMAGE] = k as u64;
@@ -1186,6 +1203,7 @@ impl Ds41Executor {
                 && let Some(side) = self.engram.get_mut(&(tv, false))
             {
                 side.used = true;
+                side.staged = true;
             }
             filled.map_err(|error| post_accept(py, error))?;
             self.timings.fill += since(start);
@@ -1849,6 +1867,7 @@ impl Ds41Executor {
                 EngramSide {
                     layers: built_layers,
                     used: false,
+                    staged: false,
                 },
             );
         }
