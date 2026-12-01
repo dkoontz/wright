@@ -274,8 +274,20 @@ MODEL_SPECS = {
     # Text only: no vision tower. 8 cards; DSpark drafting with --draft-tokens 1..5.
     # The tp4 preset serves the same weights on 4 cards, which the Engram tables make possible: they
     # stay in host RAM (see checkpoint_host_weight_bytes), so 4 cards carry the 286 GiB of card
-    # bytes at 72 GiB each. That leaves only a few GiB for cache, so expect the server to report
-    # that a few of the 64 rows fit at the full 262,144-token context; 8 cards hold all 64.
+    # bytes at 71.6 GiB each (75.5 GiB is what one of its cards really ended up holding).
+    # Each preset pins the longest context that card count can serve at its full batch, because a
+    # longer context costs 4 cards memory 8 cards has and 4 cards does not. `text_workspace_reserve`
+    # and the index-selection workspaces both grow with `kmax`, so the held-back memory and the arena
+    # move against each other as the context grows. Measured on the serving host with a probe that
+    # charges the card the way a boot does (weights, buffers, arena, every recipe):
+    #   8 cards, 1,048,576 tokens: 10,549 MiB kept, arena 12,087 slabs (32.5 GiB a card, from the
+    #     17,005 / 45.7 GiB of the 262,144-token build), which holds 17 such sequences.
+    #   4 cards, 524,288 tokens: 5,941 MiB kept, arena 2,367 slabs (6.4 GiB a card). One such
+    #     sequence takes 345 slabs, so 6 run at once and 10 need 3,444 -- the pool is 3.1M tokens at
+    #     that context, not the 5.5M it is at 262,144. 425,984 tokens is the longest context whose 10
+    #     all fit (2,804 of the 2,985 slabs that build keeps).
+    # A 4-card start at 524,288 with a batch of 10 therefore says so at boot -- `KV pool: holds 6 of
+    # 10 sequences at 524,288 tokens`, and a warning -- and queues the rest rather than failing.
     **{
         name: ModelSpec(
             name=name,
@@ -294,13 +306,16 @@ MODEL_SPECS = {
             label=name,
             world_size=ranks,
             attn_tp=ranks,
-            context_length=262_144,
+            context_length=context,
             max_batch_size=64,
             draft_tokens=0,
             prefill_chunk_size=2048,
             media=True,
         )
-        for name, ranks in (("deepseek_v41-gaudi2", 8), ("deepseek_v41-gaudi2-tp4", 4))
+        for name, ranks, context in (
+            ("deepseek_v41-gaudi2", 8, 1_048_576),
+            ("deepseek_v41-gaudi2-tp4", 4, 524_288),
+        )
     },
     # Text only: the GGUF has no Pixtral tower; the tokenizer and chat template come from
     # the official release (its vocabulary equals the GGUF's, id for id).

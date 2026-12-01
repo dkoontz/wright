@@ -50,14 +50,17 @@ def test_the_preset_context_needs_no_higher_preset() -> None:
 def test_a_context_above_the_preset_names_the_flag_and_both_values() -> None:
     """Nothing in a runner caps a context with a number of its own, so the preset's pinned
     context is the bound: a longer one is a different preset (`choose_preset` picks
-    `glm5_3_flash-gaudi2-256k` for a long GLM context today)."""
-    spec = get_model(DS41)
-    with pytest.raises(ValueError, match="--context-length is given 300,000") as raised:
-        check_context_length(spec, 300_000)
-    assert "262,144" in str(raised.value)  # the preset's value
-    assert "preset" in str(raised.value)  # and what to do instead
-    with pytest.raises(ValueError, match="--context-length"):
-        validate_gaudi_options(spec, context_length=300_000, **options(spec))
+    `glm5_3_flash-gaudi2-256k` for a long GLM context today). DeepSeek-V4.1 has two such
+    bounds, one per card count, because the memory a long context needs is a rank-count
+    question (see `deploy/models.py`)."""
+    for preset, given in ((DS41, 1_200_000), (f"{DS41}-tp4", 600_000)):
+        spec = get_model(preset)
+        with pytest.raises(ValueError, match=f"--context-length is given {given:,}") as raised:
+            check_context_length(spec, given)
+        assert f"{spec.context_length:,}" in str(raised.value)  # the preset's value
+        assert "preset" in str(raised.value)  # and what to do instead
+        with pytest.raises(ValueError, match="--context-length"):
+            validate_gaudi_options(spec, context_length=given, **options(spec))
 
 
 def test_a_context_below_the_preset_stays_the_preset_sliding_window() -> None:
@@ -155,23 +158,23 @@ class Parser:
         raise SystemExit(2)
 
 
-def served(tmp_path: Path, *extra: str):
-    """Run the checks every `deploy.serving` start-up runs, for the pinned DeepSeek preset, with
+def served(tmp_path: Path, *extra: str, model: str = DS41):
+    """Run the checks every `deploy.serving` start-up runs, for a pinned DeepSeek preset, with
     no card and no weight. Returns the message list and the exit of `_validate`, whose parser
     error is recorded instead of printed. The checkpoint holds the one config field the draft
     check reads."""
     from deploy import serving
 
     checkpoint = ds41_checkpoint(tmp_path, 5)
-    return started(serving, checkpoint, *extra)
+    return started(serving, checkpoint, *extra, model=model)
 
 
-def started(serving, checkpoint: Path, *extra: str):
+def started(serving, checkpoint: Path, *extra: str, model: str = DS41):
     parser = serving.argument_parser()
     kept = Parser()
     parser.error = kept  # type: ignore[method-assign]
     args = parser.parse_args(
-        ["--model", DS41, "--checkpoint", str(checkpoint), *extra]
+        ["--model", model, "--checkpoint", str(checkpoint), *extra]
     )
     try:
         serving._validate(parser, args, serving.get_model(args.model))
@@ -181,12 +184,14 @@ def started(serving, checkpoint: Path, *extra: str):
 
 
 def test_the_server_refuses_a_context_above_the_preset_without_a_card(tmp_path) -> None:
-    """A `--ctx-size 300000` start-up of the 262144-token preset exits non-zero at the check,
-    and its message names the flag and both values (the CLI passes `-c` as `--context-length`)."""
-    messages, _ = served(tmp_path, "--context-length", "300000")
+    """A `--ctx-size 600000` start-up of the 4-card preset (524,288 tokens) exits non-zero at the
+    check, and its message names the flag and both values (the CLI passes `-c` as
+    `--context-length`). The 4-card preset is the preset that bound can bind: the 8-card one serves
+    the model's own `max_position_embeddings`, which is twice as long again."""
+    messages, _ = served(tmp_path, "--context-length", "600000", model=f"{DS41}-tp4")
     assert messages, "the start-up reached its load"
     assert "--context-length" in messages[0]
-    assert "262,144" in messages[0] and "300,000" in messages[0]
+    assert "524,288" in messages[0] and "600,000" in messages[0]
 
 
 def test_the_server_refuses_a_flag_the_runner_rejects_without_a_card(tmp_path) -> None:

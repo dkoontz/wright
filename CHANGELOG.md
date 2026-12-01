@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **DeepSeek-V4.1-Flash advertises the model's own 1,048,576-token context on 8 cards, and 524,288 on
+  4.** `deepseek_v41-gaudi2` had `context_length` 262,144, which was a choice and not the model's
+  limit: its checkpoint declares `max_position_embeddings` 1,048,576, and the YaRN scaling the runner
+  already applies (factor 16 over 65,536) covers it. `GET /v1/models` reports the engine's context, so
+  the preset is what the server advertises, and nothing else caps a context. A longer context is not
+  free: `kmax` grows with it, and with it the context term of `text_workspace_reserve`, the
+  index-selection workspaces, and the `ix_score` and `cand_bmax` step buffers. Measured on the serving
+  host with a probe that charges the card the way a boot does, the 8-card build keeps 10,549 MiB and
+  cuts 12,087 slabs (32.5 GiB a card, from 17,005 and 45.7), which holds 17 sequences of 1,048,576
+  tokens. The tp4 preset moves to 524,288 tokens and a batch of 10. **At that context 4 cards keeps
+  2,367 slabs and one sequence takes 345 of them, so 6 run at full length at once where 10 need
+  3,444**: its pool is 3.1M tokens, not the 5.5M it gives at 262,144, because the reserve's context
+  term grows with the context and takes what the arena had. The server states that at boot (`KV pool:
+  holds 6 of 10 sequences at 524,288 tokens`, a warning) and queues the rest rather than failing.
+  425,984 tokens is the longest 4-card context whose 10 all fit. Typhon's `serve.sh` no longer passes
+  `-c 262144`, which overrode the preset, and takes `-np 10` for a 4-rank start and 8 otherwise.
+  **No boot has run either preset yet**, and no run has measured whether a step is slower at the longer
+  `kmax`: the index score launches scale with it, so time the 8-card deployment that serves today
+  before and after.
+
 - **A tool name the model invented never reaches the client, and never comes back as an example.** The
   session above showed a second-order effect: the model merged a parameter tag into an invoke tag and
   wrote `invoke name="command" string="true"`, the parser copied `command" string="true` into the call
