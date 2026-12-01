@@ -1,1 +1,0 @@
-{"object":"list","data":[{"id":"qwen35-08b-textonly","object":"model","created":0,"owned_by":"resin","max_context_tokens":32768,"max_output_tokens":32768,"supports_vision":false,"supports_function_calling":true,"supports_reasoning":true,"supports_prompt_caching":true,"input_modalities":["text"],"output_modalities":["text"]}]}

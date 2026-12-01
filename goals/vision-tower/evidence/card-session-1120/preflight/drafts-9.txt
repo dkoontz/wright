@@ -1,4 +1,0 @@
-$ .venv/bin/wright -m /mnt/inference/models/DeepSeek-V4.1-Flash-1017 -c 131072 -np 8 -b 2048 --spec-draft-n-max 9 --port 8099
-exit=2
-07:34:13 INFO model: DeepSeek-V4.1-Flash from /mnt/inference/models/DeepSeek-V4.1-Flash-1017, preset deepseek_v41-gaudi2
-error: deepseek_v41-gaudi2 takes --spec-draft-n-max 0, 1, 2, 3, 4, 5, got 9

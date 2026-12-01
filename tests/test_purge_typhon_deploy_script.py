@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(
 
 def deploy_tree(tmp_path: Path) -> dict:
     home = tmp_path / "home"
-    deploy = home / "inference/wright-vision/ds4.1"
+    deploy = home / "inference/wright/ds4.1"
     (deploy / "cache").mkdir(parents=True)
     (deploy / "logs").mkdir()
     (deploy / "serve.pid").write_text("123\n")

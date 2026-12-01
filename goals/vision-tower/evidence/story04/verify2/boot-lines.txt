@@ -1,1 +1,0 @@
-06:06:02 INFO ready after 21 min 28 s: kernels 20 s, weights 21 min 03 s (63.4 GiB per card, 51 MiB/s), recipes 3 s (352 compiled, 0 from the cache), warm-up <1 s

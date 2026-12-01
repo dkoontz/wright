@@ -1,8 +1,0 @@
-habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
-align: lost=407 first=[0, 1, 2, 3, 4, 5, 6, 7]
-abuf rows0..2 cols0..2: [[0.05464, -0.00618, 0.03382], [0.05299, -0.00635, 0.03245], [0.04573, -0.01057, 0.03884]]
-align[6] rows0..2: [0.05464, -0.00618, 0.03382]
-align[0] rows0..2: [0.0513, -0.01001, 0.02765]
-align[6]==abuf[0]: True
-align[0]==abuf[0]: False
-abuf nonzero cols: 6

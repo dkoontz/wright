@@ -1,4 +1,0 @@
-02-single-red code=200 time=1.40s wall=1.404s
-03-red-blue code=200 time=1.44s wall=1.450s
-04-blue-red code=200 time=1.44s wall=1.442s
-05-three code=200 time=5.54s wall=5.550s

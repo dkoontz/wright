@@ -1,6 +1,0 @@
-habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
-CONTROL memset only: 0 nonzero columns first=[] last=[]
-6x9: n=54 nl=6; expect exactly 6 nonzero columns at [base, base+6)
-base 0: 406 nonzero columns (of cols 0..999) first=[0, 1, 2, 3, 4, 5, 6, 7] last=[403, 404, 405, 406] FAIL; kernel sees base=0 nl=6 stop=10 src_dim1=6 cells_written=[0, 1, 2, 41, 81, 121, 161, 201]..[81, 121, 161, 201] (8 distinct), vals={0: 1.5, 1: 41.5, 5: 201.5, 6: -0.23, 7: -0.23, 12: -0.24, 30: -0.17, 100: 0.05, 405: -0.11, 406: 0.0}
-base 6: 406 nonzero columns (of cols 0..999) first=[0, 1, 2, 3, 4, 5, 6, 7] last=[403, 404, 405, 406] FAIL; kernel sees base=6 nl=6 stop=10 src_dim1=6 cells_written=[0, 1, 2, 41, 81, 121, 161, 201]..[81, 121, 161, 201] (8 distinct), vals={0: -0.25, 1: -0.24, 5: -0.23, 6: 1.5, 7: 41.5, 12: -0.24, 30: -0.17, 100: 0.05, 405: -0.11, 406: 0.0}
-base 64: 406 nonzero columns (of cols 0..999) first=[0, 1, 2, 3, 4, 5, 6, 7] last=[403, 404, 405, 406] FAIL; kernel sees base=64 nl=6 stop=10 src_dim1=6 cells_written=[0, 1, 2, 41, 81, 121, 161, 201]..[81, 121, 161, 201] (8 distinct), vals={0: -0.25, 1: -0.24, 5: -0.23, 6: -0.23, 7: -0.23, 12: -0.24, 30: -0.17, 100: 0.05, 405: -0.11, 406: 0.0}

@@ -1,1 +1,0 @@
-{"error":{"message":"request admission failed: ValueError: unsupported image media type: \"text/plain\"","type":"invalid_request_error"}}

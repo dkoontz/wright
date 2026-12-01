@@ -1,4 +1,0 @@
-habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
-fresh malloc (no memset): 0 nonzero columns first=[] last=[]
-after memset: 0 nonzero columns first=[] last=[]
-slice() unavailable: 'builtins.safe_open' object has no attribute 'slice'

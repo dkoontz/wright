@@ -37,7 +37,7 @@
 set -euo pipefail
 
 HOST=${WRIGHT_SYNC_HOST-dkoontz@typhon.lan}
-DEPLOY=${WRIGHT_DEPLOY-/home/dkoontz/inference/wright-vision/ds4.1}
+DEPLOY=${WRIGHT_DEPLOY-/home/dkoontz/inference/wright/ds4.1}
 FORK_URL=${WRIGHT_SYNC_FORK-https://github.com/dkoontz/wright.git}
 HERE=${WRIGHT_SYNC_REPO-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 SKIP_BUILD=${WRIGHT_SYNC_SKIP_BUILD-}

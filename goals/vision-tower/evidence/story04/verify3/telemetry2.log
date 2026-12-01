@@ -1,6 +1,0 @@
-habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
-CONTROL memset only: 0 nonzero columns first=[] last=[]
-6x9: n=54 nl=6; expect exactly 6 nonzero columns at [base, base+6)
-base 0: 406 nonzero columns (of cols 0..999) first=[0, 1, 2, 3, 4, 5, 6, 7] last=[403, 404, 405, 406] FAIL; kernel sees base=0 nl=6 stop=10 src_dim1=6 vals={0: 0.0532, 1: 0.0502, 5: 0.0493, 6: -0.2334, 7: -0.2299, 12: -0.2398, 30: -0.1658, 100: 0.0464, 405: -0.1131, 406: 0.0009}
-base 6: 406 nonzero columns (of cols 0..999) first=[0, 1, 2, 3, 4, 5, 6, 7] last=[403, 404, 405, 406] FAIL; kernel sees base=6 nl=6 stop=10 src_dim1=6 vals={0: -0.2518, 1: -0.2386, 5: -0.2321, 6: 0.0532, 7: 0.0502, 12: -0.2398, 30: -0.1658, 100: 0.0464, 405: -0.1131, 406: 0.0009}
-base 64: 406 nonzero columns (of cols 0..999) first=[0, 1, 2, 3, 4, 5, 6, 7] last=[403, 404, 405, 406] FAIL; kernel sees base=64 nl=6 stop=10 src_dim1=6 vals={0: -0.2518, 1: -0.2386, 5: -0.2321, 6: -0.2334, 7: -0.2299, 12: -0.2398, 30: -0.1658, 100: 0.0464, 405: -0.1131, 406: 0.0009}

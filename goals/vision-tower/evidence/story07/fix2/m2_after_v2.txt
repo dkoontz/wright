@@ -1,4 +1,0 @@
-vision_images_total 8
-vision_seconds_total 6.2916
-vision_cache_hits_total 8
-prefix_cache_hits_total 0

@@ -1,1 +1,0 @@
-{"error":{"message":"request admission failed: ValueError: image bytes must not be empty","type":"invalid_request_error"}}

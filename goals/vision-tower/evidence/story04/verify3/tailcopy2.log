@@ -1,8 +1,0 @@
-habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
-unfold: 6 lost, 0 OUTSIDE the copy's own 6..11 first=[]
-a1gemm: 6 lost, 0 OUTSIDE the copy's own 6..11 first=[]
-gelu: 6 lost, 0 OUTSIDE the copy's own 6..11 first=[]
-a2gemm: 6 lost, 0 OUTSIDE the copy's own 6..11 first=[]
-unfold+a1gemm: 37 lost, 31 OUTSIDE the copy's own 6..11 first=[0, 1, 2, 3, 4, 5]
-unfold: 6 lost, 0 OUTSIDE the copy's own 6..11 first=[]
-unfold+a1gemm+gelu+a2gemm: 49 lost, 43 OUTSIDE the copy's own 6..11 first=[0, 1, 2, 3, 4, 5]

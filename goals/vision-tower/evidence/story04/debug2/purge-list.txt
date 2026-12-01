@@ -1,7 +1,0 @@
-manifest (mode=list host=typhon):
-/home/dkoontz/inference/wright-vision/ds4.1/cache               72M  2026-11-18 19:43:04  deploy RESIN_GAUDI_CACHE (serve.sh): recipes + kernel libs
-/home/dkoontz/inference/wright-vision/ds4.1/logs               247M  2026-11-18 08:39:54  deploy Synapse logs (HABANA_LOGS, --synapse-log-dir)
-/home/dkoontz/inference/wright-vision/ds4.1/serve.pid             -  -  deploy pid file (absent)
-/home/dkoontz/.cache/resin/gaudi                                11M  2026-11-19 04:00:35  default cache root (build.py default_cache_root)
-/home/dkoontz/.cache/resin/ds41-recipes                         37M  2026-11-15 01:21:43  dev-tool recipe root (tools/ds41_dev.py)
-/tmp: nothing persistent (per-process tempfile.TemporaryDirectory only)

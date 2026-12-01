@@ -1,9 +1,0 @@
-habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
-fresh malloc (no memset): 0 nonzero columns first=[] last=[]
-after memset: 0 nonzero columns first=[] last=[]
-after compile + bind, still no launch: 0 nonzero columns first=[] last=[]
-after memset #2: 0 nonzero columns first=[] last=[]
-after ZERO-WEIGHTS launch: 1 nonzero columns first=[96] last=[96]
-0 of them constant along rows
-col 96: rows0..2 = [0.0, 0.0, 0.0]
-col 96: rows0..2 = [0.0, 0.0, 0.0]

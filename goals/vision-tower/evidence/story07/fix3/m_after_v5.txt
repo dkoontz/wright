@@ -1,5 +1,0 @@
-BODY-IDENTICAL
-vision_images_total 16
-vision_seconds_total 7.2666
-vision_cache_hits_total 24
-prefix_cache_hits_total 0

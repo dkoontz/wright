@@ -51,7 +51,7 @@ SNIPPET='
 set -euo pipefail
 MODE="'"$MODE"'"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
-DEPLOY=${WRIGHT_DEPLOY:-$HOME/inference/wright-vision/ds4.1}
+DEPLOY=${WRIGHT_DEPLOY:-$HOME/inference/wright/ds4.1}
 
 # --- guards (purge mode only) -------------------------------------------
 if [ "$MODE" = purge ]; then

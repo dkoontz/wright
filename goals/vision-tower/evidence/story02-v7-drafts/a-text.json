@@ -1,2 +1,0 @@
-{"id":"chatcmpl_0000000000000001","object":"chat.completion","created":1795030083,"model":"ds41-vision","choices":[{"index":0,"message":{"role":"assistant","content":"The capital of France is Paris."},"finish_reason":"stop","logprobs":null}],"usage":{"prompt_tokens":17,"completion_tokens":8,"total_tokens":25,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}},"resin":{}}
-HTTP_STATUS:200

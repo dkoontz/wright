@@ -1,2 +1,0 @@
-08:32:32 INFO ready after 24 min 07 s: kernels 8 s, weights 23 min 55 s (62.2 GiB per card, 44 MiB/s), recipes 2 s (144 compiled, 174 from the cache), warm-up <1 s
-08:32:32 INFO deepseek_v41-gaudi2 on 8 cards is ready at http://0.0.0.0:8083

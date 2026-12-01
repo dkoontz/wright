@@ -1,9 +1,0 @@
-habanalabs-graph-1.24.2-481 is not the tested Synapse 1.24.1
-  (ws=123136 align=0x10016001ebbe8380)
-unfold+a1gemm+gelu: 43 lost, 37 OUTSIDE the copy's own 6..11 first=[0, 1, 2, 3, 4, 5]
-  (ws=123136 align=0x10016001ebbe8380)
-unfold+a1gemm+gelu+a2gemm: 49 lost, 43 OUTSIDE the copy's own 6..11 first=[0, 1, 2, 3, 4, 5]
-  (ws=123136 align=0x10016001ebbe8380)
-a1gemm+a2gemm: 12 lost, 6 OUTSIDE the copy's own 6..11 first=[0, 1, 2, 3, 4, 5]
-  (ws=123136 align=0x10016001ebbe8380)
-a1gemm+gelu: 12 lost, 6 OUTSIDE the copy's own 6..11 first=[0, 1, 2, 3, 4, 5]

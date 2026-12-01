@@ -1,1 +1,0 @@
-{"model": "ds41-vision", "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgEpEDAABoAD1UCKP3AAAAAElFTkSuQmCC"}}, {"type": "text", "text": "What color is this image?"}]}], "max_tokens": 32, "temperature": 0}

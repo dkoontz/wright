@@ -1,3 +1,0 @@
-a4d454a525956c046076affbe50b2ce8  /tmp/cg1120/body-a.json
-4a3184a15d2b15974c79e89a9dce17b4  /tmp/cg1120/body-b.json
-87714b6ba5db9f69a7e2101fbeb1735e  /tmp/cg1120/body-c.json
