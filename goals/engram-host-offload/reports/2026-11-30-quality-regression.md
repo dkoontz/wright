@@ -146,6 +146,19 @@ that output is what the change is for.
   needed; it is kept only as the clean comparison point.
 - `~/inference/wright/ds4.1` (953a08b) is stopped.
 
-One check to add to the suite: this step had no test that its program stages, because the staging
-argument is optional and the call site chose `None`. An executor that refuses a pass whose shape has
-Engram tables but staged nothing would have caught it at the first boot.
+The suite now has the check this step lacked, and none of it needs a card:
+
+- `ds41::EngramStaging` is the guard's state, kept in the portable crate instead of the Python glue.
+  `a_pass_whose_shape_staged_nothing_is_refused` drives it: a fresh copy passes, a second pass without
+  a fill is refused with the message a boot showed, a fill handed `None` is refused, and a shape with
+  no staging is unaffected.
+- `a_token_fill_that_hashes_ids_must_stage_them` puts the invariant where the bug started: `fill_tokens`
+  refuses tokens to hash, tables that carry the ids, and no copy to stage the rows in. The
+  positions-only fill never reaches that check.
+- `fill_tokens_stages_the_rows_a_verify_step_reads` stages a verify-shaped row and compares each staged
+  record with its hash id's record in the store.
+
+The guard fires in a real boot too. With the verify fill put back to `None` on purpose, the warm-up
+step — which runs a verify step — refused with
+`ValueError: the verify step of shape (4, false) has Engram staging but staged nothing`, and the boot
+failed instead of serving. A regression of this kind now fails at startup.
