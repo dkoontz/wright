@@ -705,6 +705,10 @@ impl Ds41Executor {
             shards,
             dests,
         });
+        // What the fill was handed, not what it could have been handed: `pass` refuses a step whose
+        // shape has Engram staging and whose fill took `None`, which is exactly the bug that made a
+        // verify step gather zeros.
+        let handed = stage.is_some();
         // SAFETY: host copy k's last upload is done (take_image), and no device copy reads it until this step's.
         let host = unsafe {
             self.image
@@ -730,7 +734,7 @@ impl Ds41Executor {
         // The step that uploads this copy is queued only after this fill returns, so a failed fill has no upload
         // on the stream and the copy can be filled again next time.
         if filled.is_ok()
-            && staged
+            && handed
             && let Some(side) = self.engram.get_mut(&shape)
         {
             side.used = true;
@@ -1187,6 +1191,7 @@ impl Ds41Executor {
                 shards,
                 dests,
             });
+            let handed = stage.is_some();
             // SAFETY: as for the positions' fill: host copy k2 is this step's, not uploaded yet.
             let host = unsafe {
                 self.image
@@ -1199,7 +1204,7 @@ impl Ds41Executor {
                 ds41::fill_tokens(model, tables, host, &rows, b * width, Some(&tokens), stage)
             });
             if filled.is_ok()
-                && staged
+                && handed
                 && let Some(side) = self.engram.get_mut(&(tv, false))
             {
                 side.used = true;
