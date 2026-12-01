@@ -791,7 +791,7 @@ pub fn fill_tokens(
             w.set(tables.tok, c, token);
         }
     }
-    if let Some(engram) = &model.engram
+    if model.engram.is_some()
         && !tables.engram_ids.is_empty()
         && tokens.is_some()
         && stage.is_none()
