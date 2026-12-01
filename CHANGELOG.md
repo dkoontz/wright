@@ -17,7 +17,9 @@
   term grows with the context and takes what the arena had. The server states that at boot (`KV pool:
   holds 6 of 10 sequences at 524,288 tokens`, a warning) and queues the rest rather than failing.
   425,984 tokens is the longest 4-card context whose 10 all fit. Typhon's `serve.sh` no longer passes
-  `-c 262144`, which overrode the preset, and takes `-np 10` for a 4-rank start and 8 otherwise.
+  `-c 262144`, which overrode the preset, and takes `-np 10` for a 4-rank start and 8 otherwise. Its
+  new `serve-tp4.sh` starts that build: the same port, weights, recipe cache and `serve-stop.sh`, with
+  `WRIGHT_RANKS=4` exported so the detached re-exec and an inherited value both keep 4 cards.
   **No boot has run either preset yet**, and no run has measured whether a step is slower at the longer
   `kmax`: the index score launches scale with it, so time the 8-card deployment that serves today
   before and after.

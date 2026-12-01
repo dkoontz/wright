@@ -260,12 +260,15 @@ Boots take 30 to 40 minutes. Watch one:
 ssh dkoontz@typhon.lan 'tail -f /mnt/inference/wright-vision/ds4.1/serve.log'
 ```
 
-Start it. The `--ranks 4` path adds `deepseek_v41-gaudi2-tp4`, and `--ranks` is not
-`-np`, which is the batch size.
+Start it. `serve-tp4.sh` is `serve.sh` with `WRIGHT_RANKS=4` exported — 4 cards, a batch of 10,
+524,288 tokens, the same port, weights and recipe cache — and `serve-stop.sh` stops either one.
 
 ```bash
-ssh dkoontz@typhon.lan 'cd ~/inference/wright-vision/ds4.1 && WRIGHT_RANKS=4 ./serve.sh'
+ssh dkoontz@typhon.lan 'cd ~/inference/wright-vision/ds4.1 && ./serve-tp4.sh'
 ```
+
+`WRIGHT_RANKS=4 ./serve.sh` is the same start; the wrapper only fixes the rank count so an
+inherited value cannot change it. `--ranks` is not `-np`, which is the batch size.
 
 ## Tests to run
 
