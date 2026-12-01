@@ -106,6 +106,10 @@ One request (the beads first turn, 16,105 prompt tokens), greedy, same 8 cards, 
 Same binary, one flag. That pins the fault to the verify step, not to the prompt, the hash, the shard
 split or the layout.
 
+With `76ce878` (the offload plus the fix below), `--spec-draft-n-max 3` answers correctly again:
+`"I'll check the bead queue."`, 2 calls, 118 and 209 chars, 0 repeats, over 336 verify steps in the
+same boot.
+
 ## Fix
 
 Pass the staging at the verify call site, with the same bookkeeping `fill_with` uses: wait for the
@@ -133,11 +137,15 @@ The suite should gain one check: a fixed prompt answered greedily, compared agai
 pre-change build. Every layout check passed while the model's output had changed, and
 that output is what the change is for.
 
-## State on 2026-11-30
+## State on 2026-11-30, after the fix
 
-- Branch `probe-pre-offload` (`7dcfa10` plus the five response-parser commits) is what
-  serves on typhon, published by that branch's own rsync sync script. It answers this
-  prompt correctly and passes `scripts/check_dsml.py`. It lacks the later vision fixes
-  (the aligner ceiling), the 4-card preset and the arena and reserve commits.
-- `ds41-four-cards` at `9b5e247` still carries the offload and the loop.
+- `ds41-four-cards` at `76ce878` serves on typhon: 8 cards, `-np 8 -b 2048`, `--spec-draft-n-max 3`,
+  262,144 context, published by `scripts/sync-typhon.sh` and verified equal to the commit. The beads
+  prompt answers correctly and `scripts/check_dsml.py` passes all three cases.
+- The interim `probe-pre-offload` branch (`7dcfa10` plus the response-parser commits) is no longer
+  needed; it is kept only as the clean comparison point.
 - `~/inference/wright/ds4.1` (953a08b) is stopped.
+
+One check to add to the suite: this step had no test that its program stages, because the staging
+argument is optional and the call site chose `None`. An executor that refuses a pass whose shape has
+Engram tables but staged nothing would have caught it at the first boot.
