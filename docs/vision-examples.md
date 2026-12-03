@@ -171,7 +171,9 @@ in flight together are both served, and the image answer is right, but the text 
 garbled and name the image's content, again with HTTP 200. Holding the text request back 0.4 s or
 1.0 s after an image request fails 12/12 trials either way; holding it back 3.0 s, past the point
 where the image request has finished, is clean 12/12. Sending the text after the image reply has
-finished is the only shape measured clean, until that defect is fixed.
+finished is the only shape measured clean, until that defect is fixed. Reproduce it with
+`scripts/probe_vision_mixed.py --stagger 0.4`; [the report](../image_and_text_intermix.md) states
+what is measured, what is ruled out, and the work plan.
 
 ## Evidence
 

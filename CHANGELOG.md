@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **New probe: `scripts/probe_vision_mixed.py` holds an image request and a text request in flight
+  together.** That shape has a known gap, recorded lower in this section, and until now no reproducer
+  lived in the repository. This probe posts one image request and one text request, grades both
+  answers, and takes `--shape text`, `text-text` or `image-image` for the controls that must stay
+  clean. `--stagger` holds the text request back, and `--text-words` moves the text row's own
+  positions past the image's span. `tests/test_probe_vision_mixed.py` covers its grading without a
+  server. The open report is [image_and_text_intermix.md](image_and_text_intermix.md).
+
 - **Fixed: two image requests in flight no longer refuse each other.** One step's aligner region holds
   1024 rows and a step could carry several requests, so two requests whose images each fit were
   refused together: 2 x 1280 x 800 came back 400 with "the step's images need 1240 aligner rows"
